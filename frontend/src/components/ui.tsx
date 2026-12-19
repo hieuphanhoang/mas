@@ -1,6 +1,40 @@
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { ApiError } from "../api/client";
-import type { Freshness, ThreadStatus } from "../api/types";
+import type { AgentStatus, Freshness, ThreadStatus } from "../api/types";
+
+/** A button in the house style: plain, primary (gradient) or danger. */
+export function Button({ variant, className, ...rest }: { variant?: "primary" | "danger" | "ghost" } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button className={["btn", variant ? `btn--${variant}` : "", className ?? ""].filter(Boolean).join(" ")} {...rest} />;
+}
+
+/** The lamp family an agent state shows as: busy pulses, needs input blinks, idle glows. */
+export type LampKind = "busy" | "needs_input" | "error" | "idle" | "offline" | "unknown";
+
+export function lampKind(s: AgentStatus["state"]): LampKind {
+  switch (s) {
+    case "busy": case "starting": case "stopping": return "busy";
+    case "needs_input": return "needs_input";
+    case "error": return "error";
+    case "idle": return "idle";
+    case "unknown": return "unknown";
+    default: return "offline";
+  }
+}
+
+/** Status lamp. Decorative: the state is always also written next to it as text. */
+export function Lamp({ state }: { state: AgentStatus["state"] }) {
+  return <i className={`lamp lamp--${lampKind(state)}`} aria-hidden="true" />;
+}
+
+/** A large number with a small display-font caption, for the stats bars. */
+export function Stat({ tone, value, label }: { tone?: "busy" | "needs" | "idle" | "off" | "ask"; value: ReactNode; label: string }) {
+  return (
+    <div className={`stat ${tone ? `stat--${tone}` : ""}`}>
+      <b>{value}</b>
+      <span>{label}</span>
+    </div>
+  );
+}
 
 export function Pill({ tone, children }: { tone: "ok" | "warn" | "bad" | "off" | "info"; children: ReactNode }) {
   return <span className={`pill pill--${tone}`}>{children}</span>;

@@ -12,13 +12,9 @@ function read(): Theme | null {
   }
 }
 
-function system(): Theme {
-  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-/** Per-viewer convenience only (localStorage); the OS preference is the default. */
+/** Per-viewer convenience only (localStorage); night is the default, like the reference control room. */
 export function useTheme() {
-  const [theme, setTheme] = useState<Theme>(() => read() ?? system());
+  const [theme, setTheme] = useState<Theme>(() => read() ?? "dark");
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);

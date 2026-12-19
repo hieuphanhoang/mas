@@ -1,6 +1,7 @@
 import argparse
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
 
 import uvicorn
 
@@ -8,6 +9,24 @@ from .app import create_app
 from .common import Problem
 
 REPO = Path(__file__).resolve().parents[3]
+
+
+def load_registration(path):
+    """Resolve relative project/folder paths against the registration JSON file."""
+    path = path.absolute()
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(config, dict):
+        folders = config.get("folders", [])
+        fields = [(config.get("project"), "root")]
+        if isinstance(folders, list):
+            fields.extend((folder, "path") for folder in folders)
+        for item, key in fields:
+            if isinstance(item, dict) and isinstance(item.get(key), str):
+                value = PureWindowsPath(item[key])
+                if item[key] and not value.anchor:
+                    # Collapse dot segments without hiding junctions from local_directory.
+                    item[key] = Path(os.path.normpath(path.parent / value)).as_posix()
+    return config
 
 
 def main():
@@ -20,7 +39,7 @@ def main():
     serve.add_argument("--state-dir", type=Path, default=REPO / "backend/state")
     serve.add_argument("--contract-dir", type=Path, default=REPO / "docs/contract")
     serve.add_argument("--static-dir", type=Path, default=REPO / "frontend/dist")
-    serve.add_argument("--register", type=Path, help="Register fixture on first run, preserving any existing draft")
+    serve.add_argument("--register", type=Path, help="Register fixture on first run, preserving any existing draft; relative project/folder paths are based on the JSON file")
     adapter_mode = serve.add_mutually_exclusive_group()
     adapter_mode.add_argument("--fake-adapter", action="store_true", help="Enable simulated runs; never invokes provider CLIs")
     adapter_mode.add_argument("--real-adapters", action="store_true", help="Enable real Claude/Codex managed turns; model calls require Owner authorization")
@@ -70,7 +89,7 @@ def main():
             app.state.runtime.api_url = f"http://{'[' + args.host + ']' if ':' in args.host else args.host}:{args.port}/api/v1"
             try:
                 if args.register:
-                    config = app.state.validator.validate(json.loads(args.register.read_text(encoding="utf-8")))
+                    config = app.state.validator.validate(load_registration(args.register))
                     record = app.state.store.register(config, first_run=True)
                     app.state.store.db.commit()
                     print(f"Registered {record['config']['project']['id']}: {record['scaffold_state']} (no apply)")
