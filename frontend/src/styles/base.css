@@ -328,10 +328,11 @@ fieldset.field { border: 0; padding: 0; margin: 0; }
 /* agent drawer: right column, resizable from its left edge */
 .drawer-wrap { position: sticky; top: calc(var(--top-h) + 12px); align-self: start; min-width: 0; }
 .drawer {
-  display: flex; flex-direction: column; min-height: 0;
+  /* Long roles and status messages must scroll along with the controls. */
+  overflow: auto; overflow-wrap: anywhere;
   max-height: calc(100vh - var(--top-h) - 30px);
   background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-lg);
-  box-shadow: var(--shadow); backdrop-filter: blur(10px); overflow: hidden;
+  box-shadow: var(--shadow); backdrop-filter: blur(10px);
 }
 .drawer__head { padding: 14px 18px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--chart-soft), transparent); display: flex; flex-direction: column; gap: 6px; }
 .drawer__title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -339,7 +340,7 @@ fieldset.field { border: 0; padding: 0; margin: 0; }
 .drawer__close { margin-left: auto; }
 .drawer__meta { color: var(--ink-2); font-size: 12px; line-height: 1.5; }
 .drawer__actions { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; align-items: center; }
-.drawer__body { flex: 1; min-height: 0; overflow: auto; padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+.drawer__body { padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
 .drawer__grip { position: absolute; left: -13px; top: 0; bottom: 0; width: 8px; cursor: col-resize; border-radius: 4px; touch-action: none; }
 .drawer__grip::after { content: ""; position: absolute; left: 3px; top: 50%; height: 44px; margin-top: -22px; width: 2px; border-radius: 1px; background: var(--line-strong); }
 .drawer__grip:hover, .drawer__grip:focus-visible { background: color-mix(in srgb, var(--chart) 16%, transparent); outline: none; }
