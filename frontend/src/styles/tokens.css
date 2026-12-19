@@ -1,24 +1,44 @@
 /* MAS design tokens.
- * Day chart: cool drafting film, chart-blue ink, aviation-chart magenta for live calls.
- * Night chart: the same chart read under a dim panel light.
- * State colours are fixed meanings: idle = ok, busy = amber, needs input / error = alert,
- * live call = magenta, offline = gray. Harness is never a colour; it is a shape (see Glyph). */
+ * Night (default): deep navy room, glass panels, glowing state lamps.
+ * Day: the same layout on cool paper, with darker state colours so text on white stays readable.
+ * State colours are fixed meanings: idle = green, busy = amber, needs input / error = pink,
+ * live call = violet, offline = gray. Harness is never a colour; it is a shape (see Glyph).
+ * Level colours (--t1..--t5) mark a level section and its lanes, in level order. */
 :root {
-  --paper: #edf1f4;
-  --surface: #f9fbfc;
-  --surface-2: #e3e9ee;
-  --ink: #12243d;
-  --ink-2: #56677d;
-  --line: #c3ced9;
-  --line-strong: #93a3b6;
-  --chart: #1f4f8f;
-  --chart-ink: #ffffff;
-  --magenta: #b01f78;
-  --amber: #b76e00;
-  --alert: #c62e2e;
-  --ok: #1e7a4f;
-  --offline: #8a97a6;
-  --shadow: 0 1px 0 rgba(18, 36, 61, 0.04), 0 8px 24px -12px rgba(18, 36, 61, 0.18);
+  --bg0: #0b1020;
+  --bg1: #121a30;
+  --glow-a: #1b2650;
+  --glow-b: #1a3a3a;
+  --grid-line: rgba(255, 255, 255, 0.035);
+  --paper: var(--bg0);
+  --surface: rgba(22, 30, 52, 0.72);
+  --surface-2: rgba(30, 40, 66, 0.9);
+  --surface-solid: #161e34;
+  --ink: #e9eef8;
+  --ink-2: #9fb0c8;
+  --faint: #8392ac;
+  --line: rgba(140, 160, 200, 0.22);
+  --line-strong: rgba(140, 160, 200, 0.4);
+  --chart: #5ea0ff;
+  --chart-ink: #0b1020;
+  --chart-soft: rgba(94, 160, 255, 0.14);
+  --magenta: #c77dff;
+  --amber: #ffb347;
+  --alert: #ff4f8b;
+  --ok: #2ee6a6;
+  --offline: #55627a;
+  --t1: #c77dff;
+  --t2: #5ea0ff;
+  --t3: #2ee6a6;
+  --t4: #ffb347;
+  --t5: #ff7ab6;
+  /* primary action: label is --chart-ink, so each theme pairs it with stops it reads on (AA) */
+  --primary-a: #5ea0ff;
+  --primary-b: #a98bff;
+  --primary-grad: linear-gradient(135deg, var(--primary-a), var(--primary-b));
+  --shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  --shadow-lift: 0 6px 18px rgba(0, 0, 0, 0.25);
+  --scrim: rgba(0, 0, 0, 0.18);
 
   /* legacy aliases used by existing components */
   --bg: var(--paper);
@@ -28,51 +48,47 @@
   --idle: var(--ok);
   --needs-input: var(--alert);
 
-  --radius: 4px;
-  --radius-lg: 10px;
+  --radius: 8px;
+  --radius-lg: 12px;
   --rail: 76px;
-  --font: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-  --display: "Archivo", "Segoe UI", system-ui, sans-serif;
-  --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --paper: #0a1322;
-    --surface: #0f1a2c;
-    --surface-2: #16233a;
-    --ink: #dce6f2;
-    --ink-2: #8c9bb0;
-    --line: #22324b;
-    --line-strong: #3a4e6c;
-    --chart: #6fa3e8;
-    --chart-ink: #07101d;
-    --magenta: #f05bb5;
-    --amber: #f0a93a;
-    --alert: #ff6b5e;
-    --ok: #4cc38a;
-    --offline: #5d6b80;
-    --shadow: 0 1px 0 rgba(0, 0, 0, 0.3), 0 10px 30px -14px rgba(0, 0, 0, 0.6);
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme="dark"] {
-  --paper: #0a1322;
-  --surface: #0f1a2c;
-  --surface-2: #16233a;
-  --ink: #dce6f2;
-  --ink-2: #8c9bb0;
-  --line: #22324b;
-  --line-strong: #3a4e6c;
-  --chart: #6fa3e8;
-  --chart-ink: #07101d;
-  --magenta: #f05bb5;
-  --amber: #f0a93a;
-  --alert: #ff6b5e;
-  --ok: #4cc38a;
-  --offline: #5d6b80;
-  --shadow: 0 1px 0 rgba(0, 0, 0, 0.3), 0 10px 30px -14px rgba(0, 0, 0, 0.6);
+  --font: "Public Sans", system-ui, "Segoe UI", sans-serif;
+  --display: "Rajdhani", "Arial Narrow", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
   color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg0: #e6ebf3;
+  --bg1: #f3f6fa;
+  --glow-a: rgba(94, 160, 255, 0.22);
+  --glow-b: rgba(46, 230, 166, 0.14);
+  --grid-line: rgba(30, 50, 90, 0.05);
+  --surface: rgba(255, 255, 255, 0.8);
+  --surface-2: rgba(236, 241, 248, 0.95);
+  --surface-solid: #ffffff;
+  --ink: #121a2b;
+  --ink-2: #4d5f78;
+  /* no lighter gray reaches AA on the blue glow, so faint text matches --ink-2 here */
+  --faint: #4d5f78;
+  --line: rgba(30, 50, 90, 0.16);
+  --line-strong: rgba(30, 50, 90, 0.3);
+  --chart: #1f5fd0;
+  --chart-ink: #ffffff;
+  --chart-soft: rgba(31, 95, 208, 0.12);
+  --primary-a: #1f5fd0;
+  --primary-b: #6a3fc9;
+  --magenta: #8a3fd1;
+  --amber: #b76e00;
+  --alert: #c7245e;
+  --ok: #1e7a4f;
+  --offline: #a7b2c3;
+  --t1: #8a3fd1;
+  --t2: #1f5fd0;
+  --t3: #138a62;
+  --t4: #b76e00;
+  --t5: #c23a7e;
+  --shadow: 0 10px 24px rgba(18, 26, 43, 0.12);
+  --shadow-lift: 0 6px 18px rgba(18, 26, 43, 0.12);
+  --scrim: rgba(30, 50, 90, 0.05);
+  color-scheme: light;
 }

@@ -22,6 +22,7 @@ import type {
   ThreadDocument,
   ThreadRef,
 } from "./types";
+import { WINDOW_MS, collectRecent } from "../lib/activity";
 
 const enc = encodeURIComponent;
 const p = (id: string) => `/projects/${enc(id)}`;
@@ -32,6 +33,7 @@ export const keys = {
   project: (id: string) => ["project", id] as const,
   agents: (id: string) => ["agents", id] as const,
   calls: (id: string, agent?: string) => ["calls", id, agent ?? ""] as const,
+  recentCalls: (id: string) => ["calls", id, "", "recent"] as const,
   logs: (id: string) => ["logs", id] as const,
   index: (id: string, log: string, section: IndexSection) => ["index", id, log, section] as const,
   thread: (r: ThreadRef) => ["thread", r.project_id, r.log_id, r.thread_id] as const,
@@ -63,6 +65,17 @@ export const useCalls = (id: string | undefined, agent?: string) =>
     queryKey: keys.calls(id ?? "", agent),
     enabled: !!id,
     queryFn: async () => (await get<CallList>(`${p(id!)}/calls?limit=100${agent ? `&agent_id=${enc(agent)}` : ""}`)).data,
+  });
+
+/** Every project call made in the activity window, read page by page (bounded; see collectRecent). */
+export const useRecentCalls = (id: string | undefined) =>
+  useQuery({
+    queryKey: keys.recentCalls(id ?? ""),
+    enabled: !!id,
+    queryFn: () => collectRecent(
+      async (cursor) => (await get<CallList>(`${p(id!)}/calls?limit=100${cursor ? `&cursor=${enc(cursor)}` : ""}`)).data,
+      Date.now() - WINDOW_MS,
+    ),
   });
 
 export const useLogs = (id: string | undefined) =>

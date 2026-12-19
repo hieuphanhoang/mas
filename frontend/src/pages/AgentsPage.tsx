@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { idempotencyKey, post } from "../api/client";
-import { useAgentAction, useAgents, useCalls, useLogIndex, useLogs, useProject, useRunOutput, useThread } from "../api/queries";
+import { useAgentAction, useAgents, useCalls, useLogIndex, useLogs, useProject, useRecentCalls, useRunOutput, useThread } from "../api/queries";
 import { useMutation } from "@tanstack/react-query";
 import { textToPathRefs } from "../lib/projectConfig";
 import { resumeCommand } from "../lib/resume";
@@ -10,8 +10,34 @@ import { Markdown } from "../lib/markdown";
 import type { AgentStatus, AgentView, Delivery, ResumeWindowReceipt, ThreadRef, ThreadSummary } from "../api/types";
 import { useProjectEvents } from "../api/useProjectEvents";
 import { ProjectPicker } from "../components/ProjectPicker";
-import { Empty, ErrorNote, Loading, Pill, fmtTime } from "../components/ui";
+import { Button, Empty, ErrorNote, Lamp, Loading, Pill, Stat, fmtTime, lampKind } from "../components/ui";
 import { Glyph, Icon, type Harness } from "../components/icons";
+import { MAX_PAGES, STRIP_CELLS, activityCells, stripCaption, type Coverage } from "../lib/activity";
+
+const LEVEL_COLOURS = 5;
+const stateLabel = (s: AgentStatus["state"]) => s.replace("_", " ");
+
+/** "12-11 14:05" in local time: short enough for a lane. */
+function shortTime(iso: string | null | undefined): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
+/** Lamp counts for the stats bar: needs covers needs input and error, offline covers unknown. */
+export function stateCounts(items: AgentView[]) {
+  const c = { busy: 0, needs: 0, idle: 0, off: 0 };
+  for (const a of items) {
+    const k = lampKind(a.status.state);
+    if (k === "busy") c.busy += 1;
+    else if (k === "needs_input" || k === "error") c.needs += 1;
+    else if (k === "idle") c.idle += 1;
+    else c.off += 1;
+  }
+  return c;
+}
 
 // Agent panel width: dragged by the Owner, remembered in this browser only.
 const DRAWER_KEY = "mas.drawerWidth";
@@ -43,35 +69,75 @@ export function AgentsPage() {
     return level === "all" ? items : items.filter((a) => a.config.level_id === level);
   }, [agents.data, level]);
   const selectedAgent = agents.data?.items.find((a) => a.config.id === selected) ?? null;
+  const all = agents.data?.items ?? [];
+  const counts = stateCounts(all);
+  const folders = useMemo(() => new Map((project.data?.config.folders ?? []).map((f) => [f.id, f.path])), [project.data]);
+
+  // The project's calls of the last 12 hours feed every lane's activity strip (read page by page, bounded).
+  const recent = useRecentCalls(projectId);
+  const callTimes = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const d of recent.data?.items ?? []) m.set(d.agent_id, [...(m.get(d.agent_id) ?? []), d.created_at]);
+    return m;
+  }, [recent.data]);
+  const activity: StripInfo = {
+    state: recent.data ? recent.data.coverage : recent.isError ? "error" : "loading",
+    read: recent.data?.items.length ?? 0,
+  };
+
+  const lane = (a: AgentView) => (
+    <Lane key={a.config.id} a={a} on={selected === a.config.id} onSelect={() => setSelected(a.config.id)} times={callTimes.get(a.config.id) ?? []} activity={activity} />
+  );
+  const section = (key: string, label: string, colour: string, members: AgentView[]) => {
+    const paths = [...new Set(members.map((a) => folders.get(a.config.cwd_folder_id) ?? a.config.cwd_folder_id))];
+    return (
+      <section key={key} className="team" style={{ "--tc": colour } as React.CSSProperties}>
+        <h2 className="team__head">
+          <span className="team__sw" aria-hidden="true" />{label}
+          <span className="team__path">{members.length} {members.length === 1 ? "agent" : "agents"} - {paths.length === 1 ? paths[0] : `${paths.length} folders`}</span>
+        </h2>
+        <div className="lanes">{members.map(lane)}</div>
+      </section>
+    );
+  };
+  const unlevelled = lanes.filter((a) => !levels.some((l) => l.id === a.config.level_id));
 
   return (
     <section className="agents">
-      <div className="row row--between">
+      <div className="board-head">
         <div className="row">
           <ProjectPicker value={projectId} onChange={(id) => nav(`/agents/${id}`)} />
-          <div className="tabs">
-            <button className={`tab ${level === "all" ? "tab--on" : ""}`} onClick={() => setLevel("all")}>All</button>
-            {levels.map((l) => <button key={l.id} className={`tab ${level === l.id ? "tab--on" : ""}`} onClick={() => setLevel(l.id)}>{l.label}</button>)}
-          </div>
+          <StreamPill state={stream.state} reason={stream.resetReason} />
         </div>
-        <StreamPill state={stream.state} reason={stream.resetReason} />
+        {agents.data && (
+          <div className="stats" role="group" aria-label="Agent states">
+            <Stat tone="busy" value={counts.busy} label="busy" />
+            <Stat tone="needs" value={counts.needs} label="need input" />
+            <Stat tone="idle" value={counts.idle} label="idle" />
+            <Stat tone="off" value={counts.off} label="offline" />
+          </div>
+        )}
+      </div>
+      <div className="tabs tabs--pills" role="group" aria-label="Levels">
+        <button className={`tab ${level === "all" ? "tab--on" : ""}`} aria-pressed={level === "all"} onClick={() => setLevel("all")}>All<span className="tab__n">{all.length}</span></button>
+        {levels.map((l) => (
+          <button key={l.id} className={`tab ${level === l.id ? "tab--on" : ""}`} aria-pressed={level === l.id} onClick={() => setLevel(l.id)}>
+            {l.label}<span className="tab__n">{all.filter((a) => a.config.level_id === l.id).length}</span>
+          </button>
+        ))}
       </div>
       <ErrorNote error={project.error ?? agents.error} />
       {agents.isLoading && <Loading />}
       {agents.data && lanes.length === 0 && <Empty>No agents in this project yet. Add levels and agents on the <Link to={`/projects/${projectId}`}>project page</Link>.</Empty>}
       <div className={`agents__grid ${selectedAgent ? "agents__grid--drawer" : ""}`} style={{ "--drawer-w": `${drawerW}px` } as React.CSSProperties}>
-        <div className="lanes">
-          {levels.filter((l) => level === "all" || l.id === level).map((l) => (
-            <div key={l.id} className="level">
-              <div className="level__label muted">{l.label}</div>
-              {lanes.filter((a) => a.config.level_id === l.id).map((a) => (
-                <Lane key={a.config.id} a={a} on={selected === a.config.id} onSelect={() => setSelected(a.config.id)} />
-              ))}
-            </div>
-          ))}
-          {lanes.filter((a) => !levels.some((l) => l.id === a.config.level_id)).map((a) => (
-            <Lane key={a.config.id} a={a} on={selected === a.config.id} onSelect={() => setSelected(a.config.id)} />
-          ))}
+        <div className="board">
+          {levels.map((l, i) => ({ l, colour: `var(--t${(i % LEVEL_COLOURS) + 1})` }))
+            .filter(({ l }) => level === "all" || l.id === level)
+            .map(({ l, colour }) => {
+              const members = lanes.filter((a) => a.config.level_id === l.id);
+              return members.length ? section(l.id, l.label, colour, members) : null;
+            })}
+          {unlevelled.length > 0 && section("__other", "Other", "var(--offline)", unlevelled)}
         </div>
         {/* key = project + agent: drafts, conversation thread and call form never carry over to another agent (AGENT-005 #2) */}
         {selectedAgent && projectId && (
@@ -117,8 +183,6 @@ function StreamPill({ state, reason }: { state: string; reason: string | null })
   return <Pill tone={tone}>live: {state}{reason ? ` (${reason})` : ""}</Pill>;
 }
 
-const TONE_VAR = { ok: "var(--ok)", warn: "var(--amber)", bad: "var(--alert)", off: "var(--offline)", info: "var(--chart)" } as const;
-
 /** Threads the Owner may continue with this agent: AGENT threads it is part of. An ASK is answered
  *  through the Owner reply flow in the Inbox; the message endpoint rejects an ASK thread_ref
  *  (AGENT-004, Codex P2). */
@@ -139,21 +203,50 @@ export function lampTone(s: AgentStatus["state"]): "ok" | "warn" | "bad" | "off"
   }
 }
 
-function Lane({ a, on, onSelect }: { a: AgentView; on: boolean; onSelect: () => void }) {
+type StripInfo = { state: "loading" | "error" | Coverage; read: number };
+const STRIP_TITLE: Record<StripInfo["state"], string> = {
+  loading: "reading the project's calls",
+  error: "the project's calls could not be read",
+  all: "calls made in the last 12 hours (whole history read)",
+  window: "calls made in the last 12 hours",
+  partial: `partial: only the newest ${MAX_PAGES * 100} project calls were read`,
+};
+
+/** One agent: lamp | name and badges | role | state | activity strip, with what it is doing now underneath. */
+function Lane({ a, on, onSelect, times, activity }: { a: AgentView; on: boolean; onSelect: () => void; times: string[]; activity: StripInfo }) {
   const s = a.status;
+  const cells = activityCells(times, Date.now());
+  const recent = cells.reduce((n, c) => n + c, 0);
+  const last = times.reduce<string | null>((m, t) => (!m || Date.parse(t) > Date.parse(m) ? t : m), null);
   return (
-    <button className={`lane ${on ? "lane--on" : ""}`} onClick={onSelect}>
-      <Glyph harness={a.config.harness as Harness} size={16} color={TONE_VAR[lampTone(s.state)]} title={`${a.config.harness}, ${s.state}`} />
-      <span className="lane__name">{a.config.name}</span>
-      <span className="lane__meta muted small">{a.config.harness} - {a.config.model}{a.config.effort ? ` (${a.config.effort})` : ""}</span>
-      <span className="lane__state">
-        <Pill tone={lampTone(s.state)}>{s.state}</Pill>
-        {s.queue_length > 0 && <Pill tone="info">queue {s.queue_length}</Pill>}
-        {s.queue_paused && <Pill tone="warn">paused</Pill>}
-        {s.session_generation != null && <span className="muted small">gen {s.session_generation}</span>}
-        {a.capabilities.availability !== "available" && <Pill tone="off">{a.capabilities.availability}</Pill>}
+    <button className={`lane ${on ? "lane--on" : ""}`} data-state={lampKind(s.state)} aria-pressed={on} onClick={onSelect}>
+      <Lamp state={s.state} />
+      <span className="lane__who">
+        <span className="lane__name">
+          <Glyph harness={a.config.harness as Harness} size={16} title={a.config.harness} />
+          {a.config.name}
+        </span>
+        <span className="badges">
+          <span className="badge">{a.config.model}{a.config.effort ? ` (${a.config.effort})` : ""}</span>
+          {s.queue_length > 0 && <span className="badge badge--q">queue {s.queue_length}</span>}
+          {s.queue_paused && <span className="badge badge--warn">paused</span>}
+          {a.capabilities.availability !== "available" && <span className="badge">{a.capabilities.availability}</span>}
+        </span>
       </span>
-      <span className="lane__reason small">{s.reason ?? ""}</span>
+      <span className="lane__role">{a.config.role}</span>
+      <span className="lane__state">
+        <Pill tone={lampTone(s.state)}>{stateLabel(s.state)}</Pill>
+        <span className="lane__detail">{s.source} - {shortTime(s.observed_at)}{s.session_generation != null ? ` - gen ${s.session_generation}` : ""}</span>
+      </span>
+      <span className="lane__now">
+        <span className="k">now</span>{s.reason ?? (s.queue_length > 0 ? `${s.queue_length} queued` : "nothing reported")}
+      </span>
+      <span className="lane__strip">
+        <span className="strip" aria-hidden="true" title={STRIP_TITLE[activity.state]}>
+          {cells.map((n, i) => <i key={i} className={n ? (i >= STRIP_CELLS - 3 ? "hot" : "on") : undefined} style={{ height: n ? Math.min(26, 7 + n * 3) : 3 }} />)}
+        </span>
+        <small>{stripCaption({ state: activity.state, recent, last, read: activity.read, fmt: shortTime })}</small>
+      </span>
     </button>
   );
 }
@@ -245,35 +338,37 @@ function Drawer({ projectId, a, onClose, workingFolder }: { projectId: string; a
   };
 
   return (
-    <aside className="drawer">
-      <div className="row row--between">
-        <h2 className="h1" style={{ margin: 0 }}>{a.config.name}</h2>
-        <button className="btn btn--ghost" onClick={onClose} aria-label="Close">x</button>
-      </div>
-      <div className="muted small">{a.config.role}</div>
-      <div className="row">
-        <Pill tone={lampTone(s.state)}>{s.state}</Pill>
-        <span className="muted small">observed {fmtTime(s.observed_at)} via {s.source}</span>
-      </div>
-      {s.reason && <div className="note small">{s.reason}</div>}
-      <SessionPanel projectId={projectId} a={a} workingFolder={workingFolder} />
-      <div className="row">
-        <button className="btn" disabled={!member || act.wake.isPending} onClick={() => act.wake.mutate({ agent: a.config.id, key: idempotencyKey() })}>Wake up</button>
-        <button className="btn" disabled={act.stop.isPending} onClick={() => act.stop.mutate({ agent: a.config.id, key: idempotencyKey() })}>Stop</button>
-        {s.queue_paused && s.state !== "unknown" && <button className="btn" disabled={act.resumeQueue.isPending} onClick={() => act.resumeQueue.mutate({ agent: a.config.id, key: idempotencyKey() })}>Resume queue</button>}
-      </div>
+    <aside className="drawer" aria-label={`${a.config.name} panel`}>
+      <header className="drawer__head">
+        <div className="drawer__title">
+          <Lamp state={s.state} />
+          <h2 className="drawer__name">{a.config.name}</h2>
+          <Pill tone={lampTone(s.state)}>{stateLabel(s.state)}</Pill>
+          <button className="btn btn--ghost btn--icon drawer__close" onClick={onClose} aria-label="Close"><Icon name="close" size={16} /></button>
+        </div>
+        <div className="drawer__meta">{a.config.role}</div>
+        <div className="drawer__meta mono small">{a.config.harness} - {a.config.model}{a.config.effort ? ` (${a.config.effort})` : ""} - observed {fmtTime(s.observed_at)} via {s.source}</div>
+        {s.reason && <div className="note small">{s.reason}</div>}
+        <div className="drawer__actions">
+          <Button disabled={!member || act.wake.isPending} onClick={() => act.wake.mutate({ agent: a.config.id, key: idempotencyKey() })}><Icon name="wake" size={15} />Wake up</Button>
+          <Button variant="danger" disabled={act.stop.isPending} onClick={() => act.stop.mutate({ agent: a.config.id, key: idempotencyKey() })}><Icon name="stop" size={15} />Stop</Button>
+          {s.queue_paused && s.state !== "unknown" && <Button disabled={act.resumeQueue.isPending} onClick={() => act.resumeQueue.mutate({ agent: a.config.id, key: idempotencyKey() })}><Icon name="play" size={15} />Resume queue</Button>}
+        </div>
+      </header>
+      <div className="drawer__body">
       {s.state === "unknown" && (
         <div className="note small">
           MAS cannot tell whether {a.config.name}'s last run or terminal window is still going (for example after a restart).
           If you are sure it has stopped, free the agent. Its session is kept.
           <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn" disabled={act.resumeQueue.isPending} onClick={() => act.resumeQueue.mutate({ agent: a.config.id, key: idempotencyKey(), confirmStopped: true })}>It has stopped - free {a.config.name}</button>
+            <Button disabled={act.resumeQueue.isPending} onClick={() => act.resumeQueue.mutate({ agent: a.config.id, key: idempotencyKey(), confirmStopped: true })}>It has stopped - free {a.config.name}</Button>
           </div>
         </div>
       )}
       <ErrorNote error={act.wake.error ?? act.stop.error ?? act.resumeQueue.error} />
-      <div className="tabs">
-        {(["history", "call", "chat", "output"] as const).map((t) => <button key={t} className={`tab ${tab === t ? "tab--on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+      <SessionPanel projectId={projectId} a={a} workingFolder={workingFolder} />
+      <div className="tabs" role="group" aria-label="Agent views">
+        {(["history", "call", "chat", "output"] as const).map((t) => <button key={t} className={`tab ${tab === t ? "tab--on" : ""}`} aria-pressed={tab === t} onClick={() => setTab(t)}>{t}</button>)}
       </div>
 
       {tab === "call" && <CallForm projectId={projectId} a={a} onSent={() => setTab("history")} />}
@@ -329,15 +424,16 @@ function Drawer({ projectId, a, onClose, workingFolder }: { projectId: string; a
                 )}
               </div>
               {threadRef && <Conversation r={threadRef} />}
-              <textarea rows={5} value={text} onChange={(e) => setText(e.target.value)} required placeholder="Your words are written verbatim into the thread and become the agent's next turn (queued if busy)." />
+              <textarea className="chatbox" rows={5} aria-label={`Message to ${a.config.name}`} value={text} onChange={(e) => setText(e.target.value)} required placeholder="Your words are written verbatim into the thread and become the agent's next turn (queued if busy)." />
               <ErrorNote error={act.message.error} />
-              <div className="row"><button className="btn btn--primary" disabled={act.message.isPending || !effectiveLog}>Send</button></div>
+              <div className="row"><Button variant="primary" disabled={act.message.isPending || !effectiveLog}><Icon name="chat" size={15} />Send</Button></div>
             </>
           )}
         </form>
       )}
 
       {tab === "output" && (runId ? <OutputPane key={runId} projectId={projectId} runId={runId} /> : <Empty>Pick a run in the history tab.</Empty>)}
+      </div>
     </aside>
   );
 }

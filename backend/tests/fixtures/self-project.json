@@ -3,14 +3,14 @@
   "project": {
     "id": "mas-self",
     "name": "Multi-agents system",
-    "root": "D:/AIStudio/mas",
+    "root": "../../..",
     "timezone": "Asia/Bangkok",
     "archived": false
   },
   "folders": [
     {
       "id": "root",
-      "path": "D:/AIStudio/mas"
+      "path": "../../.."
     }
   ],
   "logs": [

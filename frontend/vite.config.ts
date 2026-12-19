@@ -19,5 +19,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test-setup.ts"],
+    // contrast.test.ts reads the theme tokens as text
+    css: { include: [/tokens\.css/] },
   },
 });

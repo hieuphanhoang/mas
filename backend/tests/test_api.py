@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,11 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 from mas_backend.app import create_app
+from mas_backend.cli import load_registration
+from mas_backend.common import Problem
 from mas_backend.config import ConfigValidator
 
-from conftest import CONTRACT, mutate, write_log
+from conftest import CONTRACT, REPO, mutate, write_log
 
 
 def contract_response(response, path, method="get", status="200"):
@@ -33,9 +36,60 @@ def contract_response(response, path, method="get", status="200"):
     validator.validate(response.json())
 
 
-def test_fixture_schema_and_semantics():
-    fixture = json.loads((Path(__file__).parent / "fixtures/self-project.json").read_text())
+def test_fixture_schema_and_semantics(tmp_path, monkeypatch):
+    source = Path(__file__).parent / "fixtures/self-project.json"
+    fixture = load_registration(source)
+    assert fixture["project"]["root"] == fixture["folders"][0]["path"] == REPO.as_posix()
     ConfigValidator(CONTRACT).validate(fixture)
+
+    moved = tmp_path / "moved checkout"
+    target = moved / "backend/tests/fixtures/self-project.json"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(source.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    fixture = load_registration(target)
+    assert fixture["project"]["root"] == fixture["folders"][0]["path"] == moved.as_posix()
+    ConfigValidator(CONTRACT).validate(fixture)
+
+    # Absolute registration paths retain their existing validation semantics.
+    target.write_text(json.dumps(fixture), encoding="utf-8")
+    assert load_registration(target) == fixture
+
+
+@pytest.mark.parametrize("raw", ["C:folder", "/folder"])
+def test_registration_rejects_partially_qualified_paths(config, tmp_path, raw):
+    target = tmp_path / "registration.json"
+    config["project"]["root"] = raw
+    target.write_text(json.dumps(config), encoding="utf-8")
+    loaded = load_registration(target)
+    assert loaded["project"]["root"] == raw
+    with pytest.raises(Problem) as error:
+        ConfigValidator(CONTRACT).validate(loaded)
+    assert error.value.code == "validation_error"
+
+
+def test_registration_preserves_redirect_for_validation(config, tmp_path):
+    target = tmp_path / "registration.json"
+    link = tmp_path / "redirect"
+    root = Path(config["project"]["root"])
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(root), str(link))
+    else:
+        link.symlink_to(root, target_is_directory=True)
+    try:
+        config["folders"][0]["path"] = link.name
+        target.write_text(json.dumps(config), encoding="utf-8")
+        loaded = load_registration(target)
+        assert loaded["folders"][0]["path"] == link.as_posix()
+        with pytest.raises(Problem) as error:
+            ConfigValidator(CONTRACT).validate(loaded)
+        assert error.value.code == "invalid_path"
+    finally:
+        if os.name == "nt":
+            link.rmdir()
+        else:
+            link.unlink()
 
 
 def test_bootstrap_security_and_reuse(app):

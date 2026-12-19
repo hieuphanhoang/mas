@@ -1,8 +1,6 @@
 # Pytest changes
 
-Compared with the passing G1 run: 106 passed instead of 105 (38.66s;
-basetemp D:/temp/h3full). One added mocked-window case checks the visible hold
-reason with an empty queue, clearing after exit, unchanged identity/pause state,
-and one status event per reason change rather than events on every polling tick.
-The existing Starlette/httpx deprecation warning is unchanged.
-No saved test reports were replaced or deleted; output is in the terminal.
+109 passed, up from 105 passed and 1 failed. Three new cases cover
+drive-relative paths, rooted paths without a drive, and junctions.
+The capability test passed with access to the installed executable path.
+Runtime decreased from 34.34s to 33.01s.
