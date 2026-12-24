@@ -299,7 +299,8 @@ class Adapter:
         except (OSError, subprocess.TimeoutExpired, IndexError):
             return None, "Executable probe failed or timed out."
 
-    def argv(self, model, session_id=None, effort=None, candidate=None, smoke=False, permission_profile="default", *, owned_paths=(), handoff_paths=(), cwd=None, session_label=None):
+    def argv(self, model, session_id=None, effort=None, candidate=None, smoke=False, permission_profile="default",
+             *, owned_paths=(), handoff_paths=(), cwd=None, session_label=None, state_dir=None):
         if permission_profile not in ("default", "member"):
             raise AdapterError("unsupported_configuration")
         if not self.command or not model or model.startswith("-"):
@@ -343,7 +344,7 @@ class Adapter:
                 args += ["--effort", effort]
             if permission_profile == "member" and not smoke:
                 allow, deny = claude_member_rules(owned_paths, handoff_paths, cwd)
-                settings_path = write_claude_settings(allow, deny, cwd)
+                settings_path = write_claude_settings(allow, deny, state_dir)
                 args += ["--settings", str(settings_path)]
             if smoke:
                 args += [
@@ -396,6 +397,7 @@ class Adapter:
         owned_paths=(),
         handoff_paths=None,
         session_label=None,
+        state_dir=None,
     ):
         started = asyncio.get_running_loop().time()
         candidate = (
@@ -406,7 +408,7 @@ class Adapter:
         handoff_paths = [Path(cwd) / ".handoff/handoff.py"] if handoff_paths is None else handoff_paths
         argv = self.argv(model, session_id, effort, candidate, smoke, permission_profile,
                          owned_paths=owned_paths, handoff_paths=handoff_paths, cwd=cwd,
-                         session_label=session_label)
+                         session_label=session_label, state_dir=state_dir)
         env = clean_environment(extra_env)
         if self.harness == "opencode":
             from .opencode import launch_environment

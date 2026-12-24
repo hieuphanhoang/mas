@@ -5,7 +5,7 @@ import { useAgentAction, useApplyProject, useCapabilities, useCreateProject, use
 import type { AgentConfig, Capabilities, ExistingRoster, FolderInspection, FolderPreset, Preview, ProjectConfig, ProjectRecord } from "../api/types";
 import { CodexNetworkGuard } from "../components/CodexNetworkGuard";
 import { PreviewView } from "../components/PreviewView";
-import { ErrorNote, Pill } from "../components/ui";
+import { ErrorNote, Pill, Sep } from "../components/ui";
 import { LOCAL_ROOT_RE, ROOT_HELP, hasGlob, hints as computeHints, normalize, normalizeRoot, projectIdProblem, textToPathRefs, withHarness } from "../lib/projectConfig";
 import { draftFromPreset, leadAgent, loadLaunch, needsNewPreview, newLaunch, outcome, saveLaunch, type Launch } from "../lib/quickTask";
 import { DeliveryState } from "./AgentsPage";
@@ -41,7 +41,7 @@ export function QuickTaskPage() {
     return (
       <section className="quick">
         <h1 className="h1">Quick Task <span className="muted">({launch.config.project.id})</span></h1>
-        <p className="muted small"><code>{launch.config.project.root}</code> - {launch.config.agents.map((a) => `${a.name} (${a.harness}, ${a.permission_profile})`).join(", ")}</p>
+        <p className="muted small"><code>{launch.config.project.root}</code><Sep />{launch.config.agents.map((a) => `${a.name} (${a.harness}, ${a.permission_profile})`).join(", ")}</p>
         <ol className="steps">
           <Step n={1} title="Register" state={launch.projectId ? "done" : create.isPending ? "working" : "waiting"}>
             {launch.projectId ? <span className="muted small">Registered as <Link to={`/projects/${launch.projectId}`}>{launch.projectId}</Link>.</span> : (
@@ -136,7 +136,7 @@ function InspectForm({ initialRoot, onReset, onResult }: { initialRoot: string; 
   return (
     <form className="form" onSubmit={submit}>
       <label className="field"><span>Root folder</span>
-        <input value={root} onChange={(e) => edit(e.target.value)} disabled={inspect.isPending} required placeholder="D:/projects/app or /home/me/app" />
+        <input name="root-folder" value={root} onChange={(e) => edit(e.target.value)} disabled={inspect.isPending} required placeholder="D:/projects/app or /home/me/app" />
       </label>
       {invalid && <div className="note note--bad small" role="alert">{ROOT_HELP}</div>}
       <ErrorNote error={inspect.error} />
@@ -213,9 +213,9 @@ function Configure({ draft, setDraft, entries, warnings, task, setTask, onStart 
     <>
       {warnings.length > 0 && <ul className="note note--warn small" aria-label="Preset warnings">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
       <div className="grid2 agent-form">
-        <label className="field"><span>Project id</span><input value={p.id} onChange={(e) => setProject({ id: e.target.value })} /></label>
-        <label className="field"><span>Project name</span><input value={p.name} onChange={(e) => setProject({ name: e.target.value })} /></label>
-        <label className="field"><span>Timezone</span><input value={p.timezone} onChange={(e) => setProject({ timezone: e.target.value })} /></label>
+        <label className="field"><span>Project id</span><input name="project-id" value={p.id} onChange={(e) => setProject({ id: e.target.value })} /></label>
+        <label className="field"><span>Project name</span><input name="project-name" value={p.name} onChange={(e) => setProject({ name: e.target.value })} /></label>
+        <label className="field"><span>Timezone</span><input name="project-timezone" value={p.timezone} onChange={(e) => setProject({ timezone: e.target.value })} /></label>
       </div>
       <div className="cards">
         {draft.agents.map((a) => <AgentCard key={a.id} a={a} free={free} caps={caps.data} onChange={setAgent} />)}
@@ -224,7 +224,7 @@ function Configure({ draft, setDraft, entries, warnings, task, setTask, onStart 
 
       <h2 className="h2">3. First task (optional)</h2>
       <label className="field"><span>Message to {lead?.name ?? "the lead agent"}</span>
-        <textarea rows={5} maxLength={65536} value={task} onChange={(e) => setTask(e.target.value)} placeholder="Leave empty to set up the team only. You confirm before it is sent." />
+        <textarea name="first-task" rows={5} maxLength={65536} value={task} onChange={(e) => setTask(e.target.value)} placeholder="Leave empty to set up the team only. You confirm before it is sent." />
       </label>
 
       <h2 className="h2">4. Launch</h2>
@@ -259,16 +259,16 @@ function AgentCard({ a, free, caps, onChange }: { a: AgentConfig; free: string[]
   return (
     <fieldset className="card" aria-label={`Agent ${a.id}`}>
       <div className="grid2">
-        <label className="field"><span>Name</span><input value={a.name} maxLength={80} onChange={(e) => onChange({ ...a, name: e.target.value })} /></label>
+        <label className="field"><span>Name</span><input name={`${a.id}-name`} value={a.name} maxLength={80} onChange={(e) => onChange({ ...a, name: e.target.value })} /></label>
         <label className="field"><span>Harness</span>
-          <select value={a.harness} onChange={(e) => onChange(withHarness(a, e.target.value as AgentConfig["harness"]))}>
+          <select name={`${a.id}-harness`} value={a.harness} onChange={(e) => onChange(withHarness(a, e.target.value as AgentConfig["harness"]))}>
             {RUNNABLE.map((h) => <option key={h} value={h}>{h}{h === "relay" ? " (you paste briefs)" : ""}</option>)}
           </select>
         </label>
       </div>
-      <label className="field"><span>Model</span><input value={a.model} onChange={(e) => onChange({ ...a, model: e.target.value })} placeholder={a.harness === "opencode" ? "provider/model" : ""} /></label>
+      <label className="field"><span>Model</span><input name={`${a.id}-model`} value={a.model} onChange={(e) => onChange({ ...a, model: e.target.value })} placeholder={a.harness === "opencode" ? "provider/model" : ""} /></label>
       {adapter && adapter.availability !== "available" && adapter.availability !== "manual" && <div className="note note--warn small">{a.harness} is {adapter.availability}: {adapter.reason}</div>}
-      <label className="field"><span>Owns (one path per line)</span><textarea rows={4} value={owns} onChange={(e) => editOwns(e.target.value)} placeholder="src" /></label>
+      <label className="field"><span>Owns (one path per line)</span><textarea name={`${a.id}-owns`} rows={4} value={owns} onChange={(e) => editOwns(e.target.value)} placeholder="src" /></label>
       {a.owns.length === 0 && <div className="muted small">No owned paths: {a.name || "this agent"} can read the project but not edit it.</div>}
       {globs.length > 0 && <div className="note note--warn small">Glob characters in {globs.map((o) => o.path).join(", ")} may widen the harness's edit rules.</div>}
       {free.length > 0 && (
@@ -278,9 +278,9 @@ function AgentCard({ a, free, caps, onChange }: { a: AgentConfig; free: string[]
       )}
       {a.harness === "codex" ? <CodexNetworkGuard a={a} onChange={onChange} /> : a.harness !== "relay" && (
         <label className="field"><span>Permission profile</span>
-          <select value={a.permission_profile} onChange={(e) => onChange({ ...a, permission_profile: e.target.value })}>
-            <option value="member">member - edits owned paths, uses the log and mas call</option>
-            <option value="default">default - restricted; may be unable to edit or reply</option>
+          <select name={`${a.id}-permission-profile`} value={a.permission_profile} onChange={(e) => onChange({ ...a, permission_profile: e.target.value })}>
+            <option value="member">member: edits owned paths, uses the log and mas call</option>
+            <option value="default">default: restricted, may be unable to edit or reply</option>
           </select>
         </label>
       )}
@@ -421,10 +421,7 @@ function RegisteredSteps({ projectId, launch, update, onRestart }: { projectId: 
           <div className="note note--ok">
             <div className="row">Written to the log for {lead?.name}. Delivery receipt: <DeliveryState d={d} /></div>
             {d.reason && <div className="muted small">{d.reason}</div>}
-            <div className="row">
-              {d.thread_ref && <Link to={`/threads/${d.thread_ref.project_id}/${d.thread_ref.log_id}/${d.thread_ref.thread_id}`}>Open {d.thread_ref.thread_id}</Link>}
-              <Link to={`/agents/${projectId}`}>Follow the agents</Link>
-            </div>
+            {d.thread_ref && <Link to={`/threads/${d.thread_ref.project_id}/${d.thread_ref.log_id}/${d.thread_ref.thread_id}`}>Open {d.thread_ref.thread_id}</Link>}
           </div>
         ) : launch.uncertain ? (
           <>
@@ -438,7 +435,7 @@ function RegisteredSteps({ projectId, launch, update, onRestart }: { projectId: 
         ) : lead ? (
           <>
             <label className="field"><span>Message to {lead.name}</span>
-              <textarea rows={4} maxLength={65536} value={launch.task} disabled={launch.sending} onChange={(e) => update({ task: e.target.value })} />
+              <textarea name="first-task" rows={4} maxLength={65536} value={launch.task} disabled={launch.sending} onChange={(e) => update({ task: e.target.value })} />
             </label>
             <ErrorNote error={errorOf(4)} />
             {launch.sending && !message.isPending && <div className="note note--warn small">No answer arrived for this message. Checking repeats the identical request, which the service answers without writing it twice.</div>}

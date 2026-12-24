@@ -8,7 +8,7 @@ export function CodexNetworkGuard({ a, onChange }: { a: AgentConfig; onChange: (
       <div><strong>default</strong> has no network, so <code>mas call</code> may not reach the local MAS service.</div>
       <div><strong>member</strong> enables outbound network access to any host, not just localhost.</div>
       <label className="check">
-        <input type="checkbox" checked={on} onChange={(e) => onChange({ ...a, permission_profile: e.target.checked ? "member" : "default" })} />
+        <input type="checkbox" name={`${a.id}-network`} checked={on} onChange={(e) => onChange({ ...a, permission_profile: e.target.checked ? "member" : "default" })} />
         <span>Allow {a.name || "this agent"} outbound network access to any host (<code>member</code>)</span>
       </label>
     </div>

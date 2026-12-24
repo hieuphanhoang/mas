@@ -33,13 +33,26 @@ def command(name, argv):
     if name in HARNESSES:
         return name, argv[1:]
     if name in NODE and len(argv) >= 2:
-        script = "/" + argv[1].replace("\\", "/").lstrip("/")
+        i = 1
+        while i < len(argv) and argv[i].startswith("-"):
+            option = argv[i]
+            if option.partition("=")[0] in ("-", "-e", "--eval", "-p", "--print"):
+                return None, ()
+            i += 1
+            if option == "--":
+                break
+            if option in ("-r", "--require", "--import", "--loader", "--experimental-loader",
+                          "--conditions", "-C", "--env-file"):
+                i += 1
+        if i >= len(argv):
+            return None, ()
+        script = "/" + argv[i].replace("\\", "/").lstrip("/")
         entry = script.rsplit("/", 1)[-1]
         if entry in HARNESSES:
-            return entry, argv[2:]
+            return entry, argv[i + 1:]
         for suffix, harness in SCRIPTS.items():
             if script.endswith(suffix):
-                return harness, argv[2:]
+                return harness, argv[i + 1:]
     return None, ()
 
 

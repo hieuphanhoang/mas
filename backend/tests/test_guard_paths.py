@@ -49,7 +49,7 @@ def test_member_launch_has_exact_handoff_and_owned_edits(harness, tmp_path, monk
         cwd=cwd, session_id=None, effort=None, timeout=3, cancelled=lambda: False,
         on_session=lambda _: None, on_output=lambda *_: None,
         permission_profile="member", owned_paths=[owned, owned_file, external],
-        handoff_paths=[script],
+        handoff_paths=[script], state_dir=tmp_path / "state",
     ))
     assert result.reason is None
     record = json.loads((tmp_path / (harness + ".jsonl")).read_text(encoding="utf-8"))
@@ -83,6 +83,8 @@ def test_member_launch_has_exact_handoff_and_owned_edits(harness, tmp_path, monk
         assert "--settings" in argv
         settings_path = Path(argv[argv.index("--settings") + 1])
         assert settings_path.is_file()
+        assert settings_path.parent == tmp_path / "state/claude-settings"
+        assert not (cwd / ".agents").exists()
         perms = json.loads(settings_path.read_text(encoding="utf-8"))["permissions"]
         allows = perms["allow"]
         def absolute(path):
@@ -104,6 +106,16 @@ def test_member_launch_has_exact_handoff_and_owned_edits(harness, tmp_path, monk
             for value in (str(script), script.as_posix()):
                 assert f'{tool}(uv run --no-project "{value}":*)' in allows
         assert not any("elsewhere" in rule for rule in allows)
+
+
+def test_claude_settings_without_state_use_tempdir(tmp_path, monkeypatch):
+    monkeypatch.setattr("mas_backend.guard_paths.tempfile.gettempdir", lambda: str(tmp_path))
+    cwd = tmp_path / "worktree"
+    cwd.mkdir()
+    argv = Adapter("claude", ["claude"]).argv("exact", permission_profile="member", cwd=cwd)
+    file = Path(argv[argv.index("--settings") + 1])
+    assert file.is_file() and file.parent == tmp_path / "mas-claude-settings"
+    assert not list(cwd.iterdir())
 
 
 def test_claude_windows_path_normalization():

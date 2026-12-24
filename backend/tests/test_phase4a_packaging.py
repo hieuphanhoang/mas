@@ -128,13 +128,17 @@ def test_failed_release_build_also_cleans_up(release):
     assert [p.name for p in release.bundled.iterdir()] == ["handoff"]
 
 
-def test_build_backend_rejects_bad_staging(release, tmp_path):
+def test_build_backend_rejects_bad_staging(release, tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("copied_build_backend", release.repo / "backend/build_backend.py")
     backend = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(backend)
     contract, static = release.bundled / "contract", release.bundled / "static"
     try:
         shutil.copytree(release.repo / "docs/contract", contract, ignore=shutil.ignore_patterns("README.md"))
+        monkeypatch.delenv("MAS_ALLOW_UNSTAGED_WHEEL", raising=False)
+        with pytest.raises(RuntimeError, match="_bundled/static"):
+            backend.build_wheel(tmp_path)
+        monkeypatch.setenv("MAS_ALLOW_UNSTAGED_WHEEL", "1")
         backend.build_wheel(tmp_path)
         (contract / "openapi.yaml").write_text("stale", encoding="utf-8")
         with pytest.raises(RuntimeError, match="stale"):
@@ -409,6 +413,7 @@ def test_state_import_failure_restores_the_source(source, tmp_path, monkeypatch,
     def fail(old, new):
         if Path(new).name == "registry.sqlite3":
             assert (source / "migrated.json").exists()  # never two usable registries
+            assert (target / ".import-pending").is_file()
             raise OSError("disk error")
         rename(old, new)
 
@@ -420,6 +425,34 @@ def test_state_import_failure_restores_the_source(source, tmp_path, monkeypatch,
     monkeypatch.undo()
     cli.main(["state-import", "--from", str(source), "--to", str(target)])
     assert (target / "registry.sqlite3").is_file()
+
+
+@pytest.mark.parametrize("command", ["serve", "web"])
+def test_interrupted_state_import_refuses_start(tmp_path, capsys, command, monkeypatch):
+    pending = tmp_path / ".import-pending"
+    pending.touch()
+    monkeypatch.setattr(cli, "create_app", lambda *a, **kw: pytest.fail("opened incomplete state"))
+    with pytest.raises(SystemExit) as error:
+        cli.main([command, "--state-dir", str(tmp_path), "--port", "0"])
+    message = capsys.readouterr().err
+    assert error.value.code == 2 and ".import-pending" in message and "retry state-import" in message
+    assert pending.exists() and not (tmp_path / "registry.sqlite3").exists()
+
+
+def test_import_pending_precedes_source_marker(source, tmp_path, monkeypatch, capsys):
+    target = tmp_path / "target"
+    write = state_migration.atomic_write
+
+    def fail(path, data):
+        if path == source / "migrated.json":
+            assert (target / ".import-pending").is_file()
+            raise OSError("cannot retire source")
+        write(path, data)
+
+    monkeypatch.setattr(state_migration, "atomic_write", fail)
+    assert "cannot retire source" in refused(source, target, capsys)
+    assert not (source / "migrated.json").exists()
+    assert [p.name for p in target.iterdir()] == ["service.lock"]
 
 
 @pytest.mark.parametrize("command", ["serve", "web"])

@@ -30,14 +30,29 @@ def _volume_case_insensitive(anchor_or_dir: str) -> bool:
     # macOS APFS/HFS+ can be case-insensitive or case-sensitive per volume.
     probe = Path(anchor_or_dir)
     for candidate in (probe, *probe.parents):
+        if not candidate.exists():
+            continue
         name = candidate.name
         swapped = name.swapcase()
         if name and swapped != name:
             alt = candidate.with_name(swapped)
             try:
-                return candidate.exists() and alt.exists() and os.path.samefile(candidate, alt)
+                return alt.exists() and os.path.samefile(candidate, alt)
             except OSError:
                 return False
+    return False
+
+
+def _case_insensitive(path: Path) -> bool:
+    if os.name == "nt":
+        return True
+    if sys.platform != "darwin":
+        return False
+    # Cache an existing directory, never a future path which may later
+    # appear on a different mount.
+    for directory in (path, *path.parents):
+        if directory.is_dir():
+            return _volume_case_insensitive(str(directory))
     return False
 
 
@@ -48,23 +63,56 @@ def path_identity(path: Path) -> str:
     manifest keys; respects volume case-sensitivity on POSIX.
     """
     text = str(path)
-    if os.name == "nt":
-        return text.casefold()
-    anchor = str(path.parent if not path.is_dir() else path)
-    return text.casefold() if _volume_case_insensitive(anchor) else text
+    return text.casefold() if _case_insensitive(path) else text
 
 
 def root_identity(raw: str) -> str:
     """Canonical registry key for a project root string."""
     trimmed = raw.rstrip("/") or "/"
-    if os.name == "nt":
-        return trimmed.casefold()
-    return trimmed.casefold() if _volume_case_insensitive(trimmed) else trimmed
+    return trimmed.casefold() if _case_insensitive(Path(trimmed)) else trimmed
+
+
+_MNT_LOCAL = 0x00001000
+
+
+class _DarwinStatFS(ctypes.Structure):
+    # Darwin sys/mount.h, __DARWIN_STRUCT_STATFS64.
+    _fields_ = [
+        ("f_bsize", ctypes.c_uint32), ("f_iosize", ctypes.c_int32),
+        ("f_blocks", ctypes.c_uint64), ("f_bfree", ctypes.c_uint64),
+        ("f_bavail", ctypes.c_uint64), ("f_files", ctypes.c_uint64),
+        ("f_ffree", ctypes.c_uint64), ("f_fsid", ctypes.c_int32 * 2),
+        ("f_owner", ctypes.c_uint32), ("f_type", ctypes.c_uint32),
+        ("f_flags", ctypes.c_uint32), ("f_fssubtype", ctypes.c_uint32),
+        ("f_fstypename", ctypes.c_char * 16), ("f_mntonname", ctypes.c_char * 1024),
+        ("f_mntfromname", ctypes.c_char * 1024), ("f_flags_ext", ctypes.c_uint32),
+        ("f_reserved", ctypes.c_uint32 * 7),
+    ]
+
+
+def _darwin_statfs(path):
+    libc = ctypes.CDLL(None, use_errno=True)
+    # Intel Macs have a separate symbol for 64-bit inode numbers.
+    statfs = getattr(libc, "statfs$INODE64", libc.statfs)
+    statfs.argtypes = (ctypes.c_char_p, ctypes.POINTER(_DarwinStatFS))
+    statfs.restype = ctypes.c_int
+    info = _DarwinStatFS()
+    if statfs(os.fsencode(path), ctypes.byref(info)) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), path)
+    return info
 
 
 def _is_remote_posix_mount(resolved: Path) -> bool:
     if os.name == "nt":
         return False
+    if sys.platform == "darwin":
+        try:
+            info = _darwin_statfs(resolved)
+        except (AttributeError, OSError) as exc:
+            raise Problem(422, "invalid_path", "Cannot verify that the filesystem is local.") from exc
+        fs = info.f_fstypename.decode("ascii", "replace").lower()
+        return not (info.f_flags & _MNT_LOCAL) or fs in _REMOTE_POSIX_FS
     mountinfo = Path("/proc/self/mountinfo")
     if mountinfo.is_file():
         best_mount = ""

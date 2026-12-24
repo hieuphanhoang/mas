@@ -17,7 +17,7 @@ from .app import create_app
 from .common import Problem, token
 from .instance import (StateLocked, base_url, clear_instance, matches, state_lock, wait_for_running,
                        write_instance)
-from .state_migration import import_state, refuse_migrated
+from .state_migration import check_state_directory, import_state
 
 PACKAGE = Path(__file__).resolve().parent
 # An installed package can sit closer to the filesystem root than a checkout.
@@ -141,7 +141,7 @@ def run_service(args, origins):
     owner, so a second process on this directory is rejected by the OS lock."""
     state_dir = args.state_dir.resolve()
     with state_lock(state_dir):
-        refuse_migrated(state_dir)
+        check_state_directory(state_dir)
         clear_instance(state_dir)  # left behind by a crash
         sock = bind_loopback_socket(args.host, args.port)
         stopped = threading.Event()

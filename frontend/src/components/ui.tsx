@@ -67,6 +67,11 @@ export function ErrorNote({ error }: { error: unknown }) {
   return <div className="note note--bad" role="alert">{String((error as Error)?.message ?? error)}</div>;
 }
 
+/** " - " between two facts on one line: clearly spaced, and never the first thing on a wrapped line. */
+export function Sep() {
+  return <><span className="sep">{" -"}</span>{" "}</>;
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty muted">{children}</div>;
 }

@@ -22,7 +22,7 @@ class state_lock:
         self.directory = directory
 
     def __enter__(self):
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.stream = (self.directory / "service.lock").open("a+b")
         try:
             # Windows locks are mandatory: even reading the held byte fails.

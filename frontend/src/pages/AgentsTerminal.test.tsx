@@ -1,5 +1,5 @@
 // Phase 3 (AGENT-013): the resume command and the Owner terminal follow the service's host.
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AgentsPage } from "./AgentsPage";
 import { FakeEventSource, Wrap, agentView, hostCapabilities, mockFetch, projectRecord, session, type Handler } from "../test/mockApi";
 import { resetSession } from "../api/client";
@@ -8,6 +8,7 @@ import type { Capabilities, ResumeWindowReceipt } from "../api/types";
 const writeText = vi.fn(async (_text: string) => {});
 beforeEach(() => {
   resetSession();
+  sessionStorage.clear();
   writeText.mockClear();
   vi.stubGlobal("EventSource", FakeEventSource);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -21,22 +22,33 @@ afterEach(() => {
 const linux = hostCapabilities({ host_platform: "linux", default_shell: "posix" });
 const ATTACH = "tmux -S /tmp/mas-ab12/s attach -t '$0'";
 
-async function openAgent(caps: Handler, cwd: string, receipt: Partial<ResumeWindowReceipt> = {}) {
-  const v = agentView("alpha", "Alpha");
-  const agent = { ...v, status: { ...v.status, session_id: "s-1", session_generation: 1 }, capabilities: { ...v.capabilities, attach: true } };
+/** Renders the page from scratch (a fresh query cache, as after a reload) and opens one agent's panel. */
+async function showPanel(name = "Alpha") {
+  render(<Wrap path="/agents/p" route="/agents/:projectId"><AgentsPage /></Wrap>);
+  return selectAgent(name);
+}
+async function selectAgent(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(name) }));
+  return within(await screen.findByRole("complementary", { name: `${name} panel` }));
+}
+
+async function openAgent(caps: Handler, cwd: string, receipt: Partial<ResumeWindowReceipt> = {}, status: () => object = () => ({})) {
+  const agent = (id: string, name: string, over: object = {}) => {
+    const v = agentView(id, name);
+    return { ...v, status: { ...v.status, session_id: `s-${id}`, session_generation: 1, ...over }, capabilities: { ...v.capabilities, attach: true } };
+  };
   const record = projectRecord();
   mockFetch({
     "GET /api/v1/session": session,
     "GET /api/v1/capabilities": caps,
     "GET /api/v1/projects": () => ({ items: [], next_cursor: null }),
     "GET /api/v1/projects/p": () => ({ ...record, config: { ...record.config, folders: [{ id: "root", path: cwd }] } }),
-    "GET /api/v1/projects/p/agents": () => ({ items: [agent], event_cursor: "0" }),
+    "GET /api/v1/projects/p/agents": () => ({ items: [agent("alpha", "Alpha", { session_id: "s-1", ...status() }), agent("beta", "Beta")], event_cursor: "0" }),
     "GET /api/v1/projects/p/calls": () => ({ items: [], next_cursor: null, event_cursor: "0" }),
     "POST /api/v1/projects/p/agents/alpha/resume-window": () => ({ opened: true, command: "claude", working_folder: cwd, ...receipt }),
+    "POST /api/v1/projects/p/agents/alpha/wake": () => ({}),
   });
-  render(<Wrap path="/agents/p" route="/agents/:projectId"><AgentsPage /></Wrap>);
-  fireEvent.click(await screen.findByRole("button", { name: /Alpha/ }));
-  return within(await screen.findByRole("complementary", { name: "Alpha panel" }));
+  return showPanel();
 }
 
 test("a tmux receipt shows its attach command, copies it and explains detaching", async () => {
@@ -53,6 +65,62 @@ test("a tmux receipt shows its attach command, copies it and explains detaching"
   // the other copy button keeps its own state
   expect(panel.getByRole("button", { name: "Copy resume command" })).toBeInTheDocument();
   expect(panel.queryByText(/PowerShell|window/)).toBeNull();
+});
+
+describe("the attach command of an open terminal", () => {
+  const before = { revision: "r1", reason: null };
+  const opened = { revision: "r2", reason: "Owner terminal open" };
+  const unsure = { revision: "r3", state: "unknown", reason: "Owner terminal reservation needs reconciliation after restart." };
+  const closed = { revision: "r4", reason: null };
+  let status: object;
+  const start = async () => {
+    status = before;
+    const panel = await openAgent(() => linux, "/work/p", { terminal_kind: "tmux_session", attach_command: ATTACH }, () => status);
+    fireEvent.click(await panel.findByRole("button", { name: "Open in terminal" }));
+    expect(await panel.findByText(ATTACH)).toBeInTheDocument();
+    return panel;
+  };
+  const reload = () => { cleanup(); return showPanel(); };
+
+  test("survives another agent, a closed panel and a reload, and goes once the terminal has closed", async () => {
+    await start();
+    status = opened;
+    const beta = await selectAgent("Beta");
+    expect(beta.queryByText(ATTACH)).toBeNull();
+    const alpha = await selectAgent("Alpha");
+    expect(alpha.getByText(ATTACH)).toBeInTheDocument();
+    fireEvent.click(alpha.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(ATTACH)).toBeNull();
+    expect((await selectAgent("Alpha")).getByText(ATTACH)).toBeInTheDocument();
+
+    expect(await (await reload()).findByText(ATTACH)).toBeInTheDocument();
+    // after a service restart nobody knows whether it closed, so the command stays
+    status = unsure;
+    expect(await (await reload()).findByText(ATTACH)).toBeInTheDocument();
+
+    status = closed;
+    expect((await reload()).queryByText(ATTACH)).toBeNull();
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  test("goes from an open panel when the status says the terminal closed", async () => {
+    const panel = await start();
+    status = opened;
+    fireEvent.click(panel.getByRole("button", { name: "Wake up" })); // refetches the agents
+    expect(await panel.findByText("Owner terminal open")).toBeInTheDocument();
+    expect(panel.getByText(ATTACH)).toBeInTheDocument();
+    status = closed;
+    fireEvent.click(panel.getByRole("button", { name: "Wake up" }));
+    await waitFor(() => expect(panel.queryByText(ATTACH)).toBeNull());
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  test("is dropped on return when the terminal closed before any status showed it open", async () => {
+    await start();
+    status = closed;
+    expect((await reload()).queryByText(ATTACH)).toBeNull();
+    expect(sessionStorage).toHaveLength(0);
+  });
 });
 
 test.each<[string, Partial<ResumeWindowReceipt>]>([

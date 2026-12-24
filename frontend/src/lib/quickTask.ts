@@ -42,12 +42,17 @@ export function saveLaunch(l: Launch | null) {
   } catch { /* storage blocked: the launch still works, it just cannot survive a reload */ }
 }
 
-/** An unfinished launch of this tab. A delivered one is done, so the page starts fresh. */
+/** Nothing is left to resume: the task was delivered, or the files are applied and no task was entered. */
+const finished = (l: Launch) => !!l.delivery || (l.applied && !l.task.trim() && !l.sending && !l.uncertain);
+
+/** An unfinished launch of this tab. A finished one is cleared, so the page starts fresh. */
 export function loadLaunch(): Launch | null {
   try {
     const l = JSON.parse(sessionStorage.getItem(STORE) ?? "null") as Launch | null;
-    return l && !l.delivery ? l : null;
+    if (!l || !finished(l)) return l;
   } catch { return null; }
+  saveLaunch(null);
+  return null;
 }
 
 /**

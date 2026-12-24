@@ -59,6 +59,8 @@ def inventory(monkeypatch, *processes, code=0, output="[]"):
 
 @pytest.mark.parametrize(("harness", "argv"), [
     ("codex", ["node", "/opt/homebrew/bin/codex", "resume", SESSION]),
+    ("codex", ["node", "--no-warnings", "/path/to/codex", "resume", SESSION]),
+    ("codex", ["node", "--require", "preload.js", "--", "/bin/codex", "resume", SESSION]),
     ("codex", ["nodejs", "/lib/@openai/codex/bin/codex.js", "exec", "resume", SESSION]),
     ("claude", ["node.exe", r"C:\npm\@anthropic-ai\claude-code\cli.js", "--resume=" + SESSION]),
     ("opencode", ["node", "/lib/opencode-ai/bin/opencode", "--session", SESSION]),
@@ -80,6 +82,8 @@ def test_ignore_substrings_prompts_and_unrelated_scripts(monkeypatch):
     sessions = inventory(monkeypatch,
         process("my-codex.exe", "resume", SESSION),
         process("node", "/tmp/other.js", "/bin/codex", "resume", SESSION),
+        process("node", "--eval", "/bin/codex", "resume", SESSION),
+        process("node", "--require", "/bin/codex", "other.js", "resume", SESSION),
         process("node", "/tmp/codex.js", "resume", SESSION),
         process("codex", "--prompt", "please resume " + SESSION),
         process("codex", "--", "resume", SESSION),

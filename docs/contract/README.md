@@ -1,5 +1,11 @@
 # MAS contract v1 - slice 1
 
+On `GET /api/v1/health`, the local `mas web` launcher can send the token from
+the state directory's `instance.json` in `X-MAS-Instance-Probe`. The service
+returns `X-MAS-Instance-Match: true` only for an exact match with its configured
+token. An absent, incorrect or unconfigured token leaves the header absent.
+The health body and status stay the same. This probe grants no API access.
+
 Revision 0.6.0 (AGENT-013) adds required `host_platform` and `default_shell`
 to capabilities and required nullable `branch` to VCS status. Detached HEAD
 has no branch. Outside a Git worktree, status returns null branch and HEAD

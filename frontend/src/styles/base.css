@@ -1,19 +1,19 @@
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+/* html and body grow with the page, so the backdrop covers its whole height, not only the first screen */
+html { min-height: 100%; }
 body {
+  position: relative; margin: 0; min-height: 100vh;
   color: var(--ink);
   font: 14px/1.45 var(--font);
   -webkit-font-smoothing: antialiased;
   background:
-    radial-gradient(1200px 600px at 10% -10%, var(--glow-a) 0%, transparent 60%),
-    radial-gradient(900px 500px at 100% 110%, var(--glow-b) 0%, transparent 55%),
+    radial-gradient(1200px 600px at 10% -90px, var(--glow-a) 0%, transparent 60%),
+    radial-gradient(900px 500px at 100% calc(100% + 90px), var(--glow-b) 0%, transparent 55%),
     linear-gradient(180deg, var(--bg0), var(--bg1));
-  background-attachment: fixed;
-  min-height: 100%;
 }
 /* faint 32px grid over the page, fading towards the bottom; behind every panel */
 body::before {
-  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: -1;
   background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
   background-size: 32px 32px;
   mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.2));
@@ -24,6 +24,8 @@ a { color: var(--chart); text-underline-offset: 2px; }
 .muted { color: var(--ink-2); }
 .small { font-size: 12px; }
 .narrow { max-width: 640px; }
+.nowrap { white-space: nowrap; }
+.sep { white-space: nowrap; word-spacing: 0.2em; margin-right: 0.2em; }
 
 /* Display face (Rajdhani, condensed, uppercase) for titles, captions, tabs and chips. */
 .h1 {
@@ -51,7 +53,7 @@ a { color: var(--chart); text-underline-offset: 2px; }
 .h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 
 /* ---------------------------------------------------------------- shell */
-.shell { --top-h: 64px; display: grid; grid-template-columns: var(--rail) 1fr; min-height: 100%; }
+.shell { --top-h: 64px; display: grid; grid-template-columns: var(--rail) 1fr; min-height: 100vh; }
 .rail {
   position: sticky; top: 0; height: 100vh;
   display: flex; flex-direction: column; align-items: stretch; gap: 4px;
@@ -151,6 +153,7 @@ a { color: var(--chart); text-underline-offset: 2px; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > span:first-child { font: 600 12px var(--display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); }
 .field--inline { flex-direction: row; align-items: center; gap: 8px; }
+.field--inline select { min-width: 0; }
 .field input, .field select, .field textarea, .editor, .grow, .chatbox {
   font: inherit; color: var(--ink); background: var(--surface);
   border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 7px 9px;
@@ -182,6 +185,12 @@ fieldset.field { border: 0; padding: 0; margin: 0; }
 .table th { font: 600 12px var(--display); text-transform: uppercase; letter-spacing: 0.12em; color: var(--ink-2); background: var(--scrim); border-bottom-color: var(--line-strong); }
 .table tr:last-child td { border-bottom: 0; }
 .table tbody tr:hover td { background: var(--chart-soft); }
+/* narrow places: columns keep whole words, and the table scrolls sideways when they do not fit */
+.table-scroll { overflow-x: auto; }
+.table--tight { white-space: nowrap; overflow-wrap: normal; }
+.table--tight th, .table--tight td { padding: 7px 6px; }
+.table--tight th { letter-spacing: 0.06em; }
+.table--tight .words { white-space: normal; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 10px 0; }
 .facts dt { color: var(--ink-2); font: 600 12px var(--display); text-transform: uppercase; letter-spacing: 0.1em; padding-top: 2px; }
 .facts dd { margin: 0; }
@@ -234,6 +243,8 @@ fieldset.field { border: 0; padding: 0; margin: 0; }
 .split__main { overflow: auto; min-width: 0; }
 .split--solo { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); height: auto; } .split__side { border-right: 0; padding-right: 0; } }
+/* the inbox list gives up width first, so answer and review fit side by side from about 1366px */
+@media (min-width: 861px) { .split--inbox { grid-template-columns: clamp(270px, 22vw, 360px) minmax(0, 1fr); } }
 .list { list-style: none; margin: 0; padding: 0; }
 .list__item { border: 1px solid transparent; border-bottom-color: var(--line); padding: 9px 8px; border-radius: var(--radius); }
 .list__item a { color: inherit; text-decoration: none; display: block; }
@@ -248,11 +259,12 @@ fieldset.field { border: 0; padding: 0; margin: 0; }
 .inbox { container: inbox / inline-size; display: flex; flex-direction: column; gap: 10px; }
 .inbox__cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .inbox__col { min-width: 0; overflow-wrap: anywhere; }
-@container inbox (min-width: 960px) {
+@container inbox (min-width: 880px) {
   .inbox__cols { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-  .inbox__cols--review { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .inbox__cols--review { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
   .inbox__col { overflow: auto; }
 }
+@container inbox (min-width: 1200px) { .inbox__cols--review { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
 .review { display: flex; flex-direction: column; gap: 10px; }
 .review__title { font: 700 18px/1.1 var(--display); letter-spacing: 0.06em; text-transform: uppercase; margin: 0; }
 .review__list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
@@ -405,7 +417,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* ---------------------------------------------------------------- agent session + conversation */
 .session { border: 1px solid var(--line); border-left: 3px solid var(--chart); border-radius: var(--radius); padding: 9px 11px; display: flex; flex-direction: column; gap: 8px; background: var(--scrim); }
 .session__label { font: 600 12px var(--display); text-transform: uppercase; letter-spacing: 0.14em; color: var(--ink-2); }
-.session__cmd { display: block; font: 12px/1.45 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.session__cmd { display: block; font: 12px/1.45 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; white-space: pre; overflow-x: auto; user-select: all; }
 .conversation { height: 42vh; min-height: 120px; max-height: 85vh; resize: vertical; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 12px; background: var(--surface); font-size: 13px; }
 .conversation .md p { margin: 5px 0; }
 

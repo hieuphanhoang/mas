@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { idempotencyKey, post } from "../api/client";
-import { useAgentAction, useAgents, useCalls, useCapabilities, useLogIndex, useLogs, useProject, useRecentCalls, useRunOutput, useThread } from "../api/queries";
-import { useMutation } from "@tanstack/react-query";
+import { keys, useAgentAction, useAgents, useCalls, useCapabilities, useLogIndex, useLogs, useProject, useRecentCalls, useRunOutput, useThread } from "../api/queries";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { textToPathRefs } from "../lib/projectConfig";
 import { resumeCommand } from "../lib/resume";
 import { callerLabel, runDuration } from "../lib/history";
+import { useTerminalReceipt } from "../lib/terminalReceipt";
 import { Markdown } from "../lib/markdown";
 import type { AgentStatus, AgentView, Delivery, ResumeWindowReceipt, ThreadRef, ThreadSummary } from "../api/types";
 import { useProjectEvents } from "../api/useProjectEvents";
 import { ProjectPicker } from "../components/ProjectPicker";
-import { Button, Empty, ErrorNote, Lamp, Loading, Pill, Stat, fmtTime, lampKind } from "../components/ui";
+import { Button, Empty, ErrorNote, Lamp, Loading, Pill, Sep, Stat, fmtTime, lampKind } from "../components/ui";
 import { Glyph, Icon, type Harness } from "../components/icons";
 import { MAX_PAGES, STRIP_CELLS, activityCells, stripCaption, type Coverage } from "../lib/activity";
 
@@ -94,7 +95,7 @@ export function AgentsPage() {
       <section key={key} className="team" style={{ "--tc": colour } as React.CSSProperties}>
         <h2 className="team__head">
           <span className="team__sw" aria-hidden="true" />{label}
-          <span className="team__path">{members.length} {members.length === 1 ? "agent" : "agents"} - {paths.length === 1 ? paths[0] : `${paths.length} folders`}</span>
+          <span className="team__path">{members.length} {members.length === 1 ? "agent" : "agents"}<Sep />{paths.length === 1 ? paths[0] : `${paths.length} folders`}</span>
         </h2>
         <div className="lanes">{members.map(lane)}</div>
       </section>
@@ -113,7 +114,7 @@ export function AgentsPage() {
         {agents.data && (
           <div className="stats" role="group" aria-label="Agent states">
             <Stat tone="busy" value={counts.busy} label="busy" />
-            <Stat tone="needs" value={counts.needs} label="need input" />
+            <Stat tone="needs" value={counts.needs} label="needs input" />
             <Stat tone="idle" value={counts.idle} label="idle" />
             <Stat tone="off" value={counts.off} label="offline" />
           </div>
@@ -237,7 +238,7 @@ function Lane({ a, on, onSelect, times, activity }: { a: AgentView; on: boolean;
       <span className="lane__role">{a.config.role}</span>
       <span className="lane__state">
         <Pill tone={lampTone(s.state)}>{stateLabel(s.state)}</Pill>
-        <span className="lane__detail">{s.source} - {shortTime(s.observed_at)}{s.session_generation != null ? ` - gen ${s.session_generation}` : ""}</span>
+        <span className="lane__detail">{s.source}<Sep /><span className="nowrap">{shortTime(s.observed_at)}</span>{s.session_generation != null && <><Sep /><span className="nowrap">gen {s.session_generation}</span></>}</span>
       </span>
       <span className="lane__now">
         <span className="k">now</span>{s.reason ?? (s.queue_length > 0 ? `${s.queue_length} queued` : "nothing reported")}
@@ -261,17 +262,21 @@ function SessionPanel({ projectId, a, workingFolder }: { projectId: string; a: A
   const resume = resumeCommand({ harness: a.config.harness, sessionId: s.session_id, model: a.config.model, workingFolder, defaultShell: caps.data?.default_shell });
   // While the shell is still loading the command could be in the wrong syntax, so it is not offered yet.
   const cmd = !caps.isPending && resume && "command" in resume ? resume.command : null;
+  const qc = useQueryClient();
+  const [receipt, keepReceipt] = useTerminalReceipt(projectId, s);
   const open = useMutation({
     mutationFn: async () => (await post<ResumeWindowReceipt>(`/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(a.config.id)}/resume-window`, undefined, { idempotencyKey: idempotencyKey() })).data,
+    // Saved before the refetch: from then on the status says when this terminal has closed.
+    onSuccess: (r) => { keepReceipt(r); void qc.invalidateQueries({ queryKey: keys.agents(projectId) }); },
   });
   const busy = s.state === "busy" || s.state === "starting" || s.state === "stopping";
   // The receipt says what was opened; before that (or for an older receipt) the host decides.
-  const tmux = open.data?.terminal_kind ? open.data.terminal_kind === "tmux_session" : !!caps.data && caps.data.host_platform !== "windows";
+  const tmux = receipt?.terminal_kind ? receipt.terminal_kind === "tmux_session" : !!caps.data && caps.data.host_platform !== "windows";
   return (
     <div className="session">
       <div className="row row--between">
         <span className="session__label">Session</span>
-        <span className="muted small mono">{s.session_id ? `${s.session_id.slice(0, 18)}${s.session_id.length > 18 ? "..." : ""} - gen ${s.session_generation ?? "-"}` : "none yet - it starts on the first call"}</span>
+        <span className="muted small mono">{s.session_id ? <>{s.session_id.slice(0, 18)}{s.session_id.length > 18 && "..."}<Sep /><span className="nowrap">gen {s.session_generation ?? "-"}</span></> : "none yet; it starts on the first call"}</span>
       </div>
       {resume && "reason" in resume && <div className="muted small">{resume.reason}</div>}
       {resume && (
@@ -291,7 +296,7 @@ function SessionPanel({ projectId, a, workingFolder }: { projectId: string; a: A
               : "While its window is open, MAS holds new calls to this agent. Close the window to let them run."}
           </div>
           <ErrorNote error={open.error} />
-          {open.data && <TerminalReceipt r={open.data} tmux={tmux} name={a.config.name} />}
+          {receipt && <TerminalReceipt r={receipt} tmux={tmux} name={a.config.name} />}
         </>
       )}
     </div>
@@ -318,7 +323,7 @@ function TerminalReceipt({ r, tmux, name }: { r: ResumeWindowReceipt; tmux: bool
           <div className="row"><CopyButton text={r.attach_command} label="Copy attach command" /></div>
         </>
       )}
-      <div>Detaching from tmux (Ctrl+B, then D) keeps the session live. Calls to {name} wait until the harness exits.{r.attach_command && " Keep this command: it is not shown again after you leave this panel."}</div>
+      <div>Detaching from tmux (Ctrl+B, then D) keeps the session live. Calls to {name} wait until the harness exits.{r.attach_command && " This browser tab keeps the command until then."}</div>
     </div>
   );
 }
@@ -375,7 +380,7 @@ function Drawer({ projectId, a, onClose, workingFolder }: { projectId: string; a
           <button className="btn btn--ghost btn--icon drawer__close" onClick={onClose} aria-label="Close"><Icon name="close" size={16} /></button>
         </div>
         <div className="drawer__meta">{a.config.role}</div>
-        <div className="drawer__meta mono small">{a.config.harness} - {a.config.model}{a.config.effort ? ` (${a.config.effort})` : ""} - observed {fmtTime(s.observed_at)} via {s.source}</div>
+        <div className="drawer__meta mono small">{a.config.harness}<Sep />{a.config.model}{a.config.effort ? ` (${a.config.effort})` : ""}<Sep />observed {fmtTime(s.observed_at)} via {s.source}</div>
         {s.reason && <div className="note small">{s.reason}</div>}
         <div className="drawer__actions">
           <Button disabled={!member || act.wake.isPending} onClick={() => act.wake.mutate({ agent: a.config.id, key: idempotencyKey() })}><Icon name="wake" size={15} />Wake up</Button>
@@ -406,15 +411,15 @@ function Drawer({ projectId, a, onClose, workingFolder }: { projectId: string; a
           <ErrorNote error={calls.error} />
           {calls.data && calls.data.items.length === 0 && <Empty>No work yet. Every call and message to {a.config.name} shows up here.</Empty>}
           {calls.data && calls.data.items.length > 0 && (
-            <table className="table small">
+            <div className="table-scroll"><table className="table table--tight small">
               <thead><tr><th>When</th><th>From</th><th>Thread</th><th>State</th><th>Took</th><th></th></tr></thead>
               <tbody>
                 {calls.data.items.map((d: Delivery) => (
                   <tr key={d.delivery_id}>
-                    <td>{fmtTime(d.run_started_at ?? d.created_at)}</td>
+                    <td className="words" title={fmtTime(d.run_started_at ?? d.created_at)}>{shortTime(d.run_started_at ?? d.created_at)}</td>
                     <td>{callerLabel(d.caller, names)}{d.purpose === "notification" ? <div className="muted">notify</div> : null}</td>
                     <td>{d.thread_ref ? <Link to={`/threads/${d.thread_ref.project_id}/${d.thread_ref.log_id}/${d.thread_ref.thread_id}`}>{d.thread_ref.thread_id}</Link> : "-"}</td>
-                    <td><DeliveryState d={d} />{d.reason ? <div className="muted">{d.reason}</div> : null}</td>
+                    <td><DeliveryState d={d} />{d.reason ? <div className="muted words">{d.reason}</div> : null}</td>
                     <td className="mono">{runDuration(d.run_started_at, d.run_finished_at)}</td>
                     <td className="row">
                       {d.run_id && <button className="linklike" onClick={() => { setRunId(d.run_id); setTab("output"); }}>output</button>}
@@ -423,7 +428,7 @@ function Drawer({ projectId, a, onClose, workingFolder }: { projectId: string; a
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </div>
       )}

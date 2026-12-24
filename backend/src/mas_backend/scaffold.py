@@ -28,7 +28,7 @@ def log_targets(config, log):
         return dict(folder_id=log["folder_id"], path=f"{log['relative_path']}/{name}")
 
     for name in SEEDS:
-        data = (BUNDLE / name).read_bytes()
+        data = (BUNDLE / name).read_bytes().replace(b"\r\n", b"\n")
         if name.endswith(".template.md"):
             project = " ".join(config["project"]["name"].splitlines())
             data = data.replace(b"<PROJECT>", project.encode())

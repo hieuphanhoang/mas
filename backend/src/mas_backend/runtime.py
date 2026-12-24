@@ -222,7 +222,8 @@ class Runtime:
             [resolve(record["config"], ref) for ref in agent["owns"]],
             [resolve(record["config"], dict(folder_id=log["folder_id"],
                 path=log["relative_path"].rstrip("/") + "/handoff.py"))
-             for log in record["config"]["logs"] if log["id"] in agent["log_ids"]])
+             for log in record["config"]["logs"] if log["id"] in agent["log_ids"]],
+            state_dir=self.store.directory)
         try:
             receipt = await self.windows.open(project_id, agent_id, args, env, cwd)
         except (UncertainLaunch, asyncio.CancelledError) as error:
@@ -1110,6 +1111,7 @@ class Runtime:
                 record["config"], dict(folder_id=agent["cwd_folder_id"], path=".")
             )
             result = await self.adapters[agent["harness"]].run(
+                state_dir=self.store.directory,
                 model=agent["model"],
                 session_label=session_label(record, agent),
                 prompt=prompt,

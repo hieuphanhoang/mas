@@ -6,7 +6,7 @@ import { useFileContent, useVcsCommits, useVcsDiff, useVcsStatus } from "../api/
 import type { AgentView, DiffTarget, FileRev, ProjectConfig, ReviewSnapshot, VcsDiff, VcsFile } from "../api/types";
 import { shortSha, visible } from "../lib/diff";
 import { DiffView, FileText, ROW_LIMIT, type DiffMode } from "./DiffView";
-import { Button, Empty, ErrorNote, Loading, Pill, fmtTime } from "./ui";
+import { Button, Empty, ErrorNote, Loading, Pill, Sep, fmtTime } from "./ui";
 
 type Tab = "unstaged" | "staged" | "head" | "commits";
 const TABS: { id: Tab; label: string; title: string }[] = [
@@ -61,7 +61,7 @@ export function VcsReviewPane(props: ReviewPaneProps) {
         <div className="row">
           <label className="field field--inline">
             <span>Folder</span>
-            <select value={folderId} onChange={(e) => onFolder(e.target.value)}>
+            <select name="review-folder" value={folderId} onChange={(e) => onFolder(e.target.value)}>
               {folders.map((f) => <option key={f.id} value={f.id} title={f.path}>{f.id}</option>)}
             </select>
           </label>
@@ -231,7 +231,7 @@ function StatusLine({ q }: { q: ReturnType<typeof useVcsStatus> }) {
   return (
     <div className="muted small">
       {head_sha ? <>HEAD <code title={head_sha}>{shortSha(head_sha)}</code></> : "No commits yet"}
-      {branch ? <> on <code>{visible(branch)}</code></> : " (detached HEAD)"} - working tree {files.length || truncated ? parts.join(", ") : "clean"}
+      {branch ? <> on <code>{visible(branch)}</code></> : " (detached HEAD)"}<Sep />working tree {files.length || truncated ? parts.join(", ") : "clean"}
     </div>
   );
 }
@@ -267,7 +267,7 @@ function Commits({ projectId, folderId, selected, onSelect }: { projectId: strin
         <li key={c.sha} className="list__item">
           <button type="button" className="linklike" onClick={() => onSelect(c.sha)}>
             <div><code>{shortSha(c.sha)}</code> {visible(c.subject)}</div>
-            <div className="muted small">{visible(c.author)} - {fmtTime(c.timestamp)}</div>
+            <div className="muted small">{visible(c.author)}<Sep />{fmtTime(c.timestamp)}</div>
           </button>
         </li>
       ))}

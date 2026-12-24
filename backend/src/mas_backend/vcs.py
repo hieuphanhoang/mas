@@ -41,6 +41,10 @@ def invalid_path():
     return Problem(422, "invalid_path", "Expected a regular file inside the registered folder.")
 
 
+def special_mode(*modes):
+    return any(mode in (b"120000", b"160000") for mode in modes)
+
+
 def changed():
     return Problem(409, "snapshot_changed", "Reviewed files or HEAD changed. Refresh the diff.")
 
@@ -184,7 +188,10 @@ class Folder:
             raise invalid_path()
         try:
             path = resolve(self.config, dict(folder_id=self.id, path=name))
-            if not path.exists():
+            if path.exists():
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise invalid_path()
+            else:
                 # Deleted files (including removed directories) still need
                 # canonical, contained ancestors.
                 parent = resolve(self.config, dict(folder_id=self.id, path=rel.parent.as_posix()))
@@ -278,21 +285,28 @@ class Repository:
                           for sha, author, timestamp, subject in batched(fields, 4)]}
 
     async def status_entries(self):
-        # Porcelain v1 -z returns the destination before the source of a rename.
-        data = await self.run("status", "--porcelain=v1", "-z", "--find-renames",
+        # Porcelain v2 includes HEAD, index and worktree modes, even for
+        # removed links and Windows checkouts that materialize links as files.
+        data = await self.run("status", "--porcelain=v2", "-z", "--find-renames",
                               "--untracked-files=all", "--ignore-submodules=dirty", "--", *self.scope)
         fields = iter(data.split(b"\0")[:-1])
         entries = {}
         for record in fields:
-            xy = record[:2].decode()
-            name = self.relative(record[3:])
-            old = self.relative(next(fields)) if "R" in xy else None
+            kind = record[:1]
+            if kind == b"?":
+                xy, raw, special = "??", record[2:], False
+            else:
+                count = {b"1": 8, b"2": 9, b"u": 10}[kind]
+                parts = record.split(b" ", count)
+                xy, raw = parts[1].decode(), parts[-1]
+                special = special_mode(*parts[3:7 if kind == b"u" else 6])
+            name = self.relative(raw)
+            old = self.relative(next(fields)) if kind == b"2" else None
             if self.folder.is_log(name):
                 continue
-            conflict = "U" in xy or xy in ("AA", "DD")
-            code = "U" if conflict else "R" if old else xy.strip()[0]
+            code = "U" if kind == b"u" else "R" if old else "T" if "T" in xy else xy.strip(".")[0]
             entries[name] = Change(name, STATES.get(code, "modified"), old,
-                                   xy[0] not in " ?", xy[1] != " ")
+                                   xy[0] not in ".?", xy[1] != ".", special=special)
         return entries
 
     async def status(self):
@@ -309,10 +323,17 @@ class Repository:
                         del entries[name]
         files = []
         for entry in list(entries.values())[:FILE_LIMIT]:
-            path = self.folder.path(entry.path)
-            content = await asyncio.to_thread(read_regular, path)
-            if content is None and entry.status == "deleted":
-                content = await self.head_file(entry.path)
+            content = None
+            if not entry.special:
+                try:
+                    path = self.folder.path(entry.path)
+                    content = await asyncio.to_thread(read_regular, path)
+                    if content is None and entry.status == "deleted":
+                        content = await self.head_file(entry.path)
+                except Problem as error:
+                    if error.code != "invalid_path":
+                        raise
+                    entry.special = True
             files.append(entry.view(self.folder, content))
         ref = await self.run("symbolic-ref", "--quiet", "HEAD", allowed=(0, 1))
         branch = ref.decode("utf-8", "replace").strip().removeprefix("refs/heads/") or None
@@ -348,7 +369,8 @@ class Repository:
         fields = iter(data.split(b"\0")[:-1])
         entries = {}
         for record in fields:
-            _, after, src, dst, code = record.decode().split()
+            before, after, src, dst, code = record.split()
+            code = code.decode()
             name = self.relative(next(fields))
             old = None
             if code.startswith("R"):
@@ -359,9 +381,10 @@ class Repository:
             if state and state.status == "conflicted":
                 entries[name] = state
                 continue
-            blob = src if after == "000000" else dst
+            special = special_mode(before.removeprefix(b":"), after) or bool(state and state.special)
+            blob = (src if after == b"000000" else dst).decode()
             entries[name] = Change(name, STATES[code[0]], old, bool(state and state.staged),
-                                   bool(state and state.unstaged), blob if blob.strip("0") else None)
+                                   bool(state and state.unstaged), blob if blob.strip("0") else None, special)
         if target in ("head", "unstaged"):
             entries.update((k, v) for k, v in status.items() if v.status == "untracked")
         return list(entries.values())
@@ -376,6 +399,8 @@ class Repository:
                 listing = await self.run("ls-files", "-z", "--stage", "--", *batch)
                 for row in listing.split(b"\0")[:-1]:
                     metadata, raw = row.split(b"\t", 1)
+                    if special_mode(metadata.partition(b" ")[0]):
+                        return None
                     index.setdefault(self.relative(raw), []).append(metadata.decode())
                 batch, size = [], 0
             if name is not None:
@@ -386,7 +411,12 @@ class Repository:
         def fingerprints():
             values = []
             for name in names:
-                item = read_regular(self.folder.path(name))
+                try:
+                    item = read_regular(self.folder.path(name))
+                except Problem as error:
+                    if error.code == "invalid_path":
+                        return None
+                    raise
                 if item and item.truncated:
                     return None
                 values.append([name, index.get(name), [item.mode, digest(item.data)] if item else None])
@@ -407,6 +437,8 @@ class Repository:
             command.append("--relative=" + self.prefix.rstrip("/"))
         if path is not None:
             entries = [e for e in entries if path in (e.path, e.old_path)]
+            if any(e.special for e in entries):
+                raise invalid_path()
         truncated = len(entries) > FILE_LIMIT
         entries = entries[:FILE_LIMIT]
         names = sorted({p for e in entries for p in (e.path, e.old_path) if p})
@@ -418,9 +450,17 @@ class Repository:
         remaining = DIFF_LIMIT - len(encoded(result)) - 64
         if remaining < 0:
             raise Problem(413, "too_large", "Too many paths for a review.")
-        initial = await self.snapshot(names) if names and not truncated else None
+        complete = names and not truncated and not any(e.special for e in entries)
+        initial = await self.snapshot(names) if complete else None
         for entry in entries:
-            view = await self.patch(command, entry, context, min(PATCH_LIMIT, remaining))
+            try:
+                view = (entry.view(self.folder, None) if entry.special else
+                        await self.patch(command, entry, context, min(PATCH_LIMIT, remaining)))
+            except Problem as error:
+                if path is not None or error.code != "invalid_path":
+                    raise
+                entry.special = True
+                view = entry.view(self.folder, None)
             cost = len(encoded(view)) + 1
             if cost > remaining:
                 result["truncated"] = True
@@ -475,12 +515,13 @@ class Change:
     staged: bool = False
     unstaged: bool = False
     blob: str | None = None
+    special: bool = False
 
     def view(self, folder, content):
         return dict(path=self.path, old_path=self.old_path, status=self.status,
                     staged=self.staged, unstaged=self.unstaged, owner_agent_ids=folder.owners(self.path),
                     is_binary=bool(content and content.binary), is_lfs=bool(content and content.lfs),
-                    truncated=bool(content and content.truncated), patch=None)
+                    truncated=self.special or bool(content and content.truncated), patch=None)
 
 
 def synthetic(path, data):

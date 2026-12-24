@@ -8,14 +8,14 @@ import { shortSha } from "../lib/diff";
 import { Markdown, splitFolderPath } from "../lib/markdown";
 import { wakeBlock, wakeTargets } from "../lib/wake";
 import { VcsReviewPane, approvalLine } from "../components/VcsReviewPane";
-import { Button, Empty, ErrorNote, FreshnessNote, Loading, StatusPill, fmtTime, Pill } from "../components/ui";
+import { Button, Empty, ErrorNote, FreshnessNote, Loading, Sep, StatusPill, fmtTime, Pill } from "../components/ui";
 
 export function InboxPage() {
   const q = useInbox();
   const [selected, setSelected] = useState<ThreadRef | null>(null);
   const [listOpen, setListOpen] = useState(true);
   return (
-    <section className={`split ${listOpen ? "" : "split--solo"}`}>
+    <section className={`split ${listOpen ? "split--inbox" : "split--solo"}`}>
       {listOpen && <aside className="split__side">
         <h1 className="h1">Awaiting you</h1>
         <ErrorNote error={q.error} />
@@ -28,7 +28,7 @@ export function InboxPage() {
                 <button className="linklike" onClick={() => setSelected(t.thread_ref)}>
                   <div className="row row--between"><code>{t.thread_ref.project_id}/{t.thread_ref.log_id}/{t.thread_ref.thread_id}</code><StatusPill status={t.status} /></div>
                   <div>{t.title}</div>
-                  <div className="muted small">from {t.from_name} - since {fmtTime(t.updated_at)}</div>
+                  <div className="muted small">from {t.from_name}<Sep />since {fmtTime(t.updated_at)}</div>
                 </button>
               </li>
             ))}
@@ -165,7 +165,7 @@ function AnswerPane({ r, summary }: { r: ThreadRef; summary?: ThreadSummary }) {
         <form className="form panel" onSubmit={send}>
           <label className="field">
             <span>Your answer (written verbatim as <code>[Owner, ...]</code>)</span>
-            <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={6} required placeholder='Short answers are fine. "ok" is a decision.' />
+            <textarea name="answer" value={body} onChange={(e) => setBody(e.target.value)} rows={6} required placeholder='Short answers are fine. "ok" is a decision.' />
           </label>
           {attached && (
             <div className="row small" role="group" aria-label="Attached snapshot">
@@ -188,7 +188,7 @@ function AnswerPane({ r, summary }: { r: ThreadRef; summary?: ThreadSummary }) {
           )}
           <label className="field field--inline">
             <span>Then wake</span>
-            <select value={wake} onChange={(e) => setWake(e.target.value)}>
+            <select name="wake-agent" value={wake} onChange={(e) => setWake(e.target.value)}>
               <option value="">nobody</option>
               {targets.map(({ a, block }) => <option key={a.config.id} value={a.config.id} disabled={!!block}>{a.config.name}{askerAgent?.config.id === a.config.id ? " (asked)" : ""}{block ? ` - ${block}` : ""}</option>)}
             </select>

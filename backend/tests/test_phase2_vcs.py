@@ -171,6 +171,77 @@ def test_traversal_and_nonregular(repo, client):
         assert client.get(BASE + route, params={"path": name}).status_code == 422
 
 
+def assert_metadata_only(repo, client, name, *, status=None):
+    (repo / "regular.txt").write_bytes(b"still reviewable\n")
+    for result in (get(client, "vcs/status", contract=True), diff(client, contract=True)):
+        files = {entry["path"]: entry for entry in result["files"]}
+        assert result["truncated"] and files[name]["truncated"]
+        assert files[name]["patch"] is None
+        if status:
+            assert files[name]["status"] == status
+        if "review_snapshot" in result:
+            assert result["review_snapshot"]["digest"] is None
+            assert "+still reviewable" in files["regular.txt"]["patch"]
+    assert diff(client, path="regular.txt")["review_snapshot"]["digest"]
+    response = client.get(BASE + "vcs/diff", params=dict(path=name, target="head"))
+    assert response.status_code == 422 and response.json()["code"] == "invalid_path"
+
+
+def test_staged_symlink_type_change(repo, client):
+    # Exercise real Git modes even on Windows without symlink privileges.
+    oid = git(repo, "rev-parse", "HEAD:" + SRC)
+    git(repo, "update-index", "--cacheinfo", "120000", oid, SRC)
+    (repo / SRC).unlink()
+    (repo / SRC).write_bytes(b"base\nkeep\n")
+    git(repo, "config", "core.symlinks", "false")
+    assert_metadata_only(repo, client, SRC, status="type_changed")
+    git(repo, "commit", "-qm", "link")
+    (repo / SRC).unlink()
+    assert_metadata_only(repo, client, SRC, status="deleted")
+    assert client.get(BASE + "files/content", params=dict(path=SRC, rev="HEAD")).status_code == 422
+
+
+def test_worktree_link_does_not_break_folder_review(repo, client, tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("secret outside content")
+    try:
+        (repo / "link").symlink_to(outside)
+    except OSError:
+        if os.name != "nt":
+            raise
+        # Use a tracked file replaced by a junction when symlinks are disabled.
+        (repo / "link").touch()
+        git(repo, "add", "link")
+        git(repo, "commit", "-qm", "ordinary file")
+        (repo / "link").unlink()
+        directory = tmp_path / "other"
+        directory.mkdir()
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(repo / "link"), str(directory)],
+                       check=True, capture_output=True)
+    assert_metadata_only(repo, client, "link")
+    assert client.get(BASE + "files/content?path=link").status_code == 422
+    assert "secret outside content" not in str(diff(client))
+
+
+def test_dirty_gitlink_does_not_break_folder_review(repo, client):
+    sub = repo / "nested"
+    sub.mkdir()
+    initialize(sub)
+    git(sub, "commit", "--allow-empty", "-qm", "first")
+    git(repo, "add", "nested")
+    git(repo, "commit", "-qm", "gitlink")
+    git(sub, "commit", "--allow-empty", "-qm", "second")
+    (sub / "private").write_bytes(b"untracked submodule content")
+    assert_metadata_only(repo, client, "nested")
+    assert client.get(BASE + "files/content?path=nested").status_code == 422
+    git(repo, "add", "nested")
+    assert_metadata_only(repo, client, "nested")
+    assert diff(client, "staged")["files"][0]["patch"] is None
+    git(repo, "commit", "-qm", "move gitlink")
+    historical = diff(client, "commit", commit=git(repo, "rev-parse", "HEAD"))
+    assert historical["truncated"] and historical["review_snapshot"]["digest"] is None
+
+
 def test_filters_fsmonitor_and_crlf(repo, client, monkeypatch):
     git(repo, "config", "core.autocrlf", "true")
     git(repo, "config", "core.eol", "crlf")

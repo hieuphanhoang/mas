@@ -11,7 +11,7 @@ from .config import root_identity
 
 class Store:
     def __init__(self, directory):
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory = directory
         self.lock = threading.RLock()
         self.in_flight = set()

@@ -145,7 +145,7 @@ def claude_member_rules(owned_paths, handoff_paths, cwd=None):
     return allow, python_deny
 
 
-def write_claude_settings(allow, deny, cwd=None):
+def write_claude_settings(allow, deny, state_dir=None):
     """Write Claude permission rules to a MAS-owned JSON settings file.
 
     Keeps launch argv and PowerShell -EncodedCommand well below Windows'
@@ -154,14 +154,13 @@ def write_claude_settings(allow, deny, cwd=None):
     payload = {"permissions": {"allow": list(allow), "deny": list(deny)}}
     data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     digest = hashlib.sha256(data).hexdigest()[:16]
-    base = (Path(cwd).resolve() / ".agents/mas/claude-settings") if cwd is not None else (Path(tempfile.gettempdir()) / "mas-claude-settings")
-    base.mkdir(parents=True, exist_ok=True)
+    base = (Path(state_dir).resolve() / "claude-settings" if state_dir is not None
+            else Path(tempfile.gettempdir()) / "mas-claude-settings")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = base / f"{digest}.json"
     if not target.is_file() or target.read_bytes() != data:
-        tmp = base / f"{digest}.{os.getpid()}.tmp"
-        try:
-            tmp.write_bytes(data)
-            os.replace(tmp, target)
-        finally:
-            tmp.unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile(dir=base, delete_on_close=False) as tmp:
+            tmp.write(data)
+            tmp.close()
+            os.replace(tmp.name, target)
     return target

@@ -225,6 +225,28 @@ test("503 apply_failed reconciles the same preview with a new key, also after a 
   expect(calls(R.register)).toHaveLength(1);
 });
 
+test("a revisit after Apply starts fresh without a task, and resumes when one was entered", async () => {
+  const stored = () => sessionStorage.getItem("mas.quickTask.v1");
+  const revisit = () => { cleanup(); render(<Wrap path="/projects/quick" route="/projects/quick"><QuickTaskPage /></Wrap>); };
+  open();
+  await toPreview();
+  await screen.findByText("Preview pv1");
+  revisit(); // not applied yet: the launch is still there
+  await waitFor(() => expect(screen.getByRole("button", { name: "Apply these files" })).toBeEnabled());
+  click("Apply these files");
+  await screen.findByText(/Files written/);
+  expect(screen.getAllByRole("link", { name: /agents/i })).toHaveLength(1);
+
+  type("Message to Builder", "Later");
+  revisit(); // applied, with a task that was not sent
+  expect(screen.getByLabelText("Message to Builder")).toHaveValue("Later");
+
+  type("Message to Builder", "");
+  revisit();
+  expect(screen.getByLabelText("Root folder")).toHaveValue("");
+  expect(stored()).toBeNull();
+});
+
 test("an expired preview is replaced, not reconciled", async () => {
   const calls = open({ [R.apply]: () => fail(409, "preview_expired") });
   await toPreview();

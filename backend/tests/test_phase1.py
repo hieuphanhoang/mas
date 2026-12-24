@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from conftest import CONTRACT, mutate
 from test_api import contract_response
 from mas_backend import cli, scaffold, vendor_handoff as handoff
+from mas_backend import config as paths
 from mas_backend.common import Problem
 from mas_backend.generated import LocalRoot
 from mas_backend.roster import START, END
@@ -22,6 +23,48 @@ APPLY = "/projects/mas-self/apply"
 
 def change(preview, name="ROSTER.md"):
     return next(c for c in preview["changes"] if c["path"]["path"] == ".handoff/" + name)
+
+
+@pytest.fixture
+def darwin(monkeypatch):
+    # Leave pathlib and the host OS untouched on Windows.
+    monkeypatch.setattr(paths, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(paths, "os", SimpleNamespace(name="posix", path=SimpleNamespace()))
+    paths._volume_case_insensitive.cache_clear()
+    yield
+    paths._volume_case_insensitive.cache_clear()
+
+
+@pytest.mark.parametrize("insensitive", [True, False])
+def test_darwin_missing_nested_paths(darwin, monkeypatch, tmp_path, insensitive):
+    root = tmp_path / "Existing"
+    root.mkdir()
+    missing = root / "NewDir" / "Nested" / "File"
+    seen = []
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda p: exists(p) or str(p) == str(root.with_name("eXISTING")))
+
+    def samefile(candidate, alt):
+        seen.append(candidate)
+        return insensitive
+
+    paths.os.path.samefile = samefile
+    expected = str(missing).casefold() if insensitive else str(missing)
+    assert paths.path_identity(missing) == expected
+    assert paths.root_identity(str(missing) + "/") == expected
+    assert paths.path_identity(root) == (str(root).casefold() if insensitive else str(root))
+    assert seen == [root]  # one cached probe for the existing ancestor
+    assert paths._volume_case_insensitive(str(missing)) is insensitive
+    assert seen == [root, root]
+
+
+@pytest.mark.parametrize("flags,fs,remote", [
+    (0x1000, b"apfs", False), (0, b"custom", True), (0x1000, b"SMBFS", True), (0, b"nfs", True),
+])
+def test_darwin_remote_mount(darwin, monkeypatch, tmp_path, flags, fs, remote):
+    info = paths._DarwinStatFS(f_flags=flags, f_fstypename=fs)
+    monkeypatch.setattr(paths, "_darwin_statfs", lambda path: info)
+    assert paths._is_remote_posix_mount(tmp_path) is remote
 
 
 def test_local_root_contract_and_generated_model():
@@ -46,7 +89,7 @@ def test_seeds_and_index_sync_between_preview_and_apply(app, registered):
     assert first["can_apply"]
     engine.apply(registered, first["preview_id"])
     for name in ("PROTOCOL.md", "handoff.py", "test_handoff.py"):
-        assert (base / name).read_bytes() == (scaffold.BUNDLE / name).read_bytes()
+        assert (base / name).read_bytes() == (scaffold.BUNDLE / name).read_bytes().replace(b"\r\n", b"\n")
     for name in ("INDEX.md", "CONTRIBUTING.md"):
         assert registered["config"]["project"]["name"] in (base / name).read_text(encoding="utf-8")
     assert (base / "threads/.gitkeep").read_bytes() == b""

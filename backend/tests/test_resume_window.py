@@ -49,7 +49,7 @@ def test_terminal_command_uses_explicit_session_profile_and_private_environment(
     monkeypatch.setenv("GEMINI_API_KEY", "private-provider-key")
     monkeypatch.setenv("MAS_AGENT_TOKEN", "never-forward-this-token")
     command, env = resume_window.prepare(Adapter(harness, ["fake-harness.exe"]), agent, session,
-        cwd, [owned], [cwd / ".handoff/handoff.py"])
+        cwd, [owned], [cwd / ".handoff/handoff.py"], state_dir=tmp_path / "state")
     assert "Set-Location -LiteralPath " + resume_window.literal(cwd) in command
     assert "owner''s $(1+1) [folder]" in command
     assert "'" + session + "'" in command
@@ -60,7 +60,8 @@ def test_terminal_command_uses_explicit_session_profile_and_private_environment(
     if harness == "claude":
         assert "'--resume'" in command and "'--settings'" in command
         assert "'--permission-prompts' 'none'" in command
-        settings_files = list((cwd / ".agents/mas/claude-settings").glob("*.json"))
+        assert not (cwd / ".agents").exists()
+        settings_files = list((tmp_path / "state/claude-settings").glob("*.json"))
         assert len(settings_files) == 1
         perms = json.loads(settings_files[0].read_text(encoding="utf-8"))["permissions"]
         assert "Edit(member/**)" in perms["allow"]

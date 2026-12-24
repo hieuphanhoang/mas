@@ -8,6 +8,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import tarfile
@@ -16,6 +17,10 @@ import zipfile
 
 ROOT = Path(__file__).parent
 CONTRACT_FILES = ("openapi.yaml", "project.schema.json", "events.schema.json")
+
+
+def _handoff_bytes(path):
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def _verify_bundled_handoff(src_root: Path):
@@ -28,15 +33,20 @@ def _verify_bundled_handoff(src_root: Path):
         target = handoff_dir / name
         if not target.is_file():
             raise RuntimeError(f"Missing bundled handoff asset: {target}")
-        actual = hashlib.sha256(target.read_bytes()).hexdigest()
+        actual = hashlib.sha256(_handoff_bytes(target)).hexdigest()
         if actual != expected:
             raise RuntimeError(f"Bundled handoff SHA256 mismatch for {name}: {actual} != {expected}")
 
 
-def _verify_staged_release(src_root: Path):
+def _verify_staged_release(src_root: Path, *, required=True):
     """Check the assets scripts/build_release.py stages; a dev checkout has none."""
     bundled = src_root / "mas_backend" / "_bundled"
     contract = bundled / "contract"
+    static = bundled / "static"
+    if required and not (contract.is_dir() and static.is_dir()):
+        raise RuntimeError("Release wheels require staged _bundled/contract and _bundled/static. "
+                           "Run scripts/build_release.py or set MAS_ALLOW_UNSTAGED_WHEEL=1 "
+                           "for a development-only wheel.")
     if contract.exists():
         found = {p.relative_to(contract).as_posix() for p in contract.rglob("*") if p.is_file()}
         if found != set(CONTRACT_FILES):
@@ -48,7 +58,6 @@ def _verify_staged_release(src_root: Path):
             source = ROOT.parent / "docs" / "contract" / name
             if source.is_file() and source.read_bytes() != data:
                 raise RuntimeError(f"Staged contract is stale: {name} differs from {source}")
-    static = bundled / "static"
     if static.exists():
         index = static / "index.html"
         if not index.is_file():
@@ -84,9 +93,10 @@ def _build(wheel_directory, editable=False):
     if editable:
         files["mas_backend.pth"] = (str(ROOT / "src") + "\n").encode()
     else:
-        _verify_staged_release(ROOT / "src")
+        _verify_staged_release(ROOT / "src", required=os.getenv("MAS_ALLOW_UNSTAGED_WHEEL") != "1")
         for path in _package_files(ROOT / "src"):
-            files[path.relative_to(ROOT / "src").as_posix()] = path.read_bytes()
+            member = path.relative_to(ROOT / "src").as_posix()
+            files[member] = _handoff_bytes(path) if member.startswith("mas_backend/_bundled/handoff/") else path.read_bytes()
     rows = []
     for path, data in files.items():
         digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
@@ -115,7 +125,7 @@ def build_sdist(sdist_directory, config_settings=None):
     name = project["name"].replace("-", "_")
     version = project["version"]
     _verify_bundled_handoff(ROOT / "src")
-    _verify_staged_release(ROOT / "src")
+    _verify_staged_release(ROOT / "src", required=False)
     prefix = f"{name}-{version}"
     filename = f"{prefix}.tar.gz"
     metadata = (f"Metadata-Version: 2.3\nName: {project['name']}\nVersion: {version}\n"
@@ -129,5 +139,13 @@ def build_sdist(sdist_directory, config_settings=None):
         for rel in ("pyproject.toml", "build_backend.py"):
             tar.add(ROOT / rel, arcname=f"{prefix}/{rel}")
         for path in _package_files(ROOT / "src"):
-            tar.add(path, arcname=f"{prefix}/{path.relative_to(ROOT).as_posix()}")
+            member = path.relative_to(ROOT).as_posix()
+            arcname = f"{prefix}/{member}"
+            if member.startswith("src/mas_backend/_bundled/handoff/"):
+                data = _handoff_bytes(path)
+                info = tar.gettarinfo(str(path), arcname)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            else:
+                tar.add(path, arcname=arcname)
     return filename

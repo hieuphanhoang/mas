@@ -84,9 +84,19 @@ paths:
       operationId: getHealth
       security: []
       summary: Local service health without sensitive project data
+      parameters:
+        - in: header
+          name: X-MAS-Instance-Probe
+          required: false
+          description: Optional instance token from the local state directory, used by mas web to verify the listener.
+          schema: {type: string}
       responses:
         '200':
-          description: Service is responding; adapters may still be unavailable.
+          description: The service is responding. Adapters may still be unavailable.
+          headers:
+            X-MAS-Instance-Match:
+              description: Present only when the probe matches the running service's configured instance token.
+              schema: {type: string, enum: ['true']}
           content:
             application/json:
               schema:

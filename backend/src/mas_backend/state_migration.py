@@ -12,12 +12,19 @@ from .scaffold import atomic_write
 
 REGISTRY = "registry.sqlite3"
 MARKER = "migrated.json"
+PENDING = ".import-pending"
 # `uncertain` is a run interrupted by a crash: its process may still be alive.
 # `awaiting_manual` never has a process and moves safely.
 ACTIVE = {"queued", "dispatching", "running", "cancelling", "uncertain"}
 
 
-def refuse_migrated(directory):
+def check_state_directory(directory):
+    pending = directory / PENDING
+    if pending.exists():
+        raise ValueError(f"Incomplete state-import at {pending}. Stop MAS and back up both directories. "
+                         f"Verify the target {REGISTRY} and backups before removing {PENDING}. "
+                         f"If the registry is missing, set the target aside, restore the source "
+                         f"by removing its {MARKER} if present, then retry state-import.")
     marker = directory / MARKER
     if not marker.exists():
         return
@@ -35,8 +42,8 @@ def check_directories(source, target):
         raise ValueError("Source and target state directories must not contain each other.")
     if not (source / REGISTRY).is_file():
         raise ValueError(f"No {REGISTRY} in source state directory: {source}")
-    refuse_migrated(source)
-    refuse_migrated(target)
+    check_state_directory(source)
+    check_state_directory(target)
     # A leftover -wal would be replayed into the imported registry.
     for name in (REGISTRY, REGISTRY + "-wal", REGISTRY + "-shm", "backups"):
         if (target / name).exists():
@@ -107,14 +114,22 @@ def import_state(source, target):
 def publish(stage, marker, target, record):
     """Retire the source before the target goes live: a crash in between leaves
     no usable registry rather than two. Any error restores the source."""
-    atomic_write(marker, (json.dumps(record, indent=2) + "\n").encode())
+    pending = target / PENDING
+    atomic_write(pending, (json.dumps({"source": str(marker.parent)}) + "\n").encode())
     try:
+        atomic_write(marker, (json.dumps(record, indent=2) + "\n").encode())
         if (stage / "backups").exists():
             os.rename(stage / "backups", target / "backups")
         os.rename(stage / REGISTRY, target / REGISTRY)
+        pending.unlink()
     except BaseException:
-        if not (target / REGISTRY).exists():
+        # If interrupted just after unlink, publication already committed.
+        # Otherwise undo the moves before making the source usable again.
+        if pending.exists():
+            if (target / REGISTRY).exists():
+                os.rename(target / REGISTRY, stage / REGISTRY)
             if (target / "backups").exists():
                 os.rename(target / "backups", stage / "backups")
-            marker.unlink()
+            marker.unlink(missing_ok=True)
+            pending.unlink()
         raise

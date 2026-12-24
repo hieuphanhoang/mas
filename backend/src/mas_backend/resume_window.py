@@ -21,14 +21,14 @@ def backend(store):
     return Posix(store)
 
 
-def arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
+def arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths, *, state_dir=None):
     harness = agent["harness"]
     if not valid_session(harness, session_id):
         raise Problem(409, "uncertain", "Stored session ID cannot be resumed safely.")
     try:
         args = adapter.argv(agent["model"], session_id, agent.get("effort"),
                             permission_profile=agent["permission_profile"],
-                            owned_paths=owned_paths, handoff_paths=handoff_paths, cwd=cwd)
+                            owned_paths=owned_paths, handoff_paths=handoff_paths, cwd=cwd, state_dir=state_dir)
     except AdapterError as error:
         raise Problem(422, "unsupported_configuration", str(error))
     if harness == "claude":
@@ -67,8 +67,8 @@ def arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
     return args, env
 
 
-def prepare(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
+def prepare(adapter, agent, session_id, cwd, owned_paths, handoff_paths, *, state_dir=None):
     """Legacy copy command with generated, nonsecret OpenCode settings."""
-    args, env = arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths)
+    args, env = arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths, state_dir=state_dir)
     settings = [f"$env:{key} = {literal(value)}" for key, value in env.items() if key.startswith("OPENCODE_")]
     return "; ".join([*settings, script(args, cwd)]), env

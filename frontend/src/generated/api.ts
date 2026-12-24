@@ -1785,15 +1785,20 @@ export interface operations {
     getHealth: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional instance token from the local state directory, used by mas web to verify the listener. */
+                "X-MAS-Instance-Probe"?: string;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Service is responding; adapters may still be unavailable. */
+            /** @description The service is responding. Adapters may still be unavailable. */
             200: {
                 headers: {
+                    /** @description Present only when the probe matches the running service's configured instance token. */
+                    "X-MAS-Instance-Match"?: "true";
                     [name: string]: unknown;
                 };
                 content: {

@@ -1,11 +1,11 @@
 {
   "source": "agents-collaboration-protocol",
   "files": {
-    "CONTRIBUTING.template.md": "0b061bd39f1befaff78e9e87271ebe0e51e1045141ac31b04bb41fe61e359c0b",
-    "INDEX.template.md": "a4709cecd098071f12b95facb797500087083ee70ce0a4fa181f3ef8501ab3d7",
-    "PROTOCOL.md": "53e3ef4ba98d6fe9f5fa617b4d542f4ba011e3f06279f554f0878f4505234509",
-    "ROSTER.template.md": "4107e761f75ce63f4fc5be427bfe1cb2ed76e056dc357615123cda07d4dc9b00",
-    "handoff.py": "c2dd7cb991e35d58efb6e77107d5f71b9a832a37500988a42e68f06ea8d70676",
-    "test_handoff.py": "0ba5b27f67c6d03eb5d0576caf9933b382204fae85d31de33349565571546685"
+    "CONTRIBUTING.template.md": "6a5957c05a01385d9b34b1b3f00ebab79e80e6bd4c5308fd13e58fc220e56f8d",
+    "INDEX.template.md": "7d80ea13b75268a84a75341b86c3245f42cd9caa172640850117ae4efe450701",
+    "PROTOCOL.md": "e43822d97fd8c0e8f74bd058387a3e9e11e588040774275a01ec920b0ee67e4e",
+    "ROSTER.template.md": "a9d9e5f6fb4c92f48bfcd345c9d1bc1b75def2401bee101e216fa6921c35dc94",
+    "handoff.py": "5c5fd0f38047670a4f5ac9a1b531c8a8fad1bbdc85a47df4eb05870aef726d7d",
+    "test_handoff.py": "fbd4ad4265d3679dbf67b2ca8c729f323017c8784a60decab1ef2b5986870fc1"
   }
 }
