@@ -11,7 +11,9 @@ import {
   slug,
   textToPathRefs,
   toggleEdge,
+  withHarness,
 } from "../lib/projectConfig";
+import { CodexNetworkGuard } from "./CodexNetworkGuard";
 import { ErrorNote, Pill } from "./ui";
 
 type Tab = "general" | "folders" | "levels" | "agents" | "calls" | "json";
@@ -162,7 +164,7 @@ function Folders({ cfg, set }: Sec) {
         </tbody>
       </table>
       <div className="row">
-        <input className="grow" value={newPath} onChange={(e) => setNewPath(e.target.value)} placeholder="D:\\project\\Requirements" />
+        <input className="grow" value={newPath} onChange={(e) => setNewPath(e.target.value)} placeholder="D:/project/requirements or /home/me/requirements" />
         <button type="button" className="btn" onClick={addFolder}>Add folder</button>
       </div>
     </div>
@@ -281,14 +283,11 @@ function AgentForm({ cfg, a, onChange, profiles }: {
         </select>
       </label>
       <label className="field"><span>Harness</span>
-        <select value={a.harness} onChange={(e) => {
-          const h = e.target.value as AgentConfig["harness"];
-          up({ harness: h, invocation: h === "relay" ? "relay" : a.invocation === "relay" ? "callable" : a.invocation, launch_mode: h === "relay" ? "manual" : a.launch_mode });
-        }}>
-          {HARNESSES.map((h) => <option key={h} value={h}>{h}{h === "gemini" ? " (planned)" : h === "opencode" ? " (next)" : ""}</option>)}
+        <select value={a.harness} onChange={(e) => onChange(withHarness(a, e.target.value as AgentConfig["harness"]))}>
+          {HARNESSES.map((h) => <option key={h} value={h}>{h}{h === "gemini" ? " (reserved, cannot run yet)" : ""}</option>)}
         </select>
       </label>
-      <label className="field"><span>Model</span><input value={a.model} onChange={(e) => up({ model: e.target.value })} placeholder={a.harness === "claude" ? "claude-opus-5-5" : a.harness === "codex" ? "gpt-6-astra" : ""} /></label>
+      <label className="field"><span>Model</span><input value={a.model} onChange={(e) => up({ model: e.target.value })} placeholder={a.harness === "claude" ? "claude-opus-5-5" : a.harness === "codex" ? "gpt-6-astra" : a.harness === "opencode" ? "provider/model" : ""} /></label>
       <label className="field"><span>Effort</span><input value={a.effort ?? ""} onChange={(e) => up({ effort: e.target.value || undefined })} placeholder="high" /></label>
       <label className="field span2"><span>Role (becomes the generated prompt if no prompt file exists)</span>
         <textarea rows={3} value={a.role} onChange={(e) => up({ role: e.target.value })} />
@@ -298,14 +297,16 @@ function AgentForm({ cfg, a, onChange, profiles }: {
           {cfg.folders.map((f) => <option key={f.id} value={f.id}>{f.id} - {f.path}</option>)}
         </select>
       </label>
-      <label className="field"><span>Permission profile</span>
+      {a.harness === "codex" ? (
+        <div className="field"><span>Permission profile</span><CodexNetworkGuard a={a} onChange={onChange} /></div>
+      ) : <label className="field"><span>Permission profile</span>
         {myProfiles.length ? (
           <select value={a.permission_profile} onChange={(e) => up({ permission_profile: e.target.value })}>
             {myProfiles.map((p) => <option key={p.id} value={p.id} title={p.description}>{p.label}</option>)}
           </select>
         ) : <input value={a.permission_profile} onChange={(e) => up({ permission_profile: e.target.value })} />}
         {myProfiles.find((p) => p.id === a.permission_profile) && <span className="muted small">{myProfiles.find((p) => p.id === a.permission_profile)!.description}</span>}
-      </label>
+      </label>}
       <label className="field"><span>Owns (one per line, folder:path)</span>
         <textarea rows={3} value={owns} onChange={(e) => setOwns(e.target.value)} onBlur={() => up({ owns: textToPathRefs(owns, a.cwd_folder_id) })} />
       </label>

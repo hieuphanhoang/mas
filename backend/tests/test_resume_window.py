@@ -51,8 +51,12 @@ def test_terminal_command_uses_explicit_session_profile_and_private_environment(
     assert env["UV_OFFLINE"] == "true"
     assert "--print" not in command and "'exec'" not in command and "'run'" not in command
     if harness == "claude":
-        assert "'--resume'" in command and "Edit(member/**)" in command
+        assert "'--resume'" in command and "'--settings'" in command
         assert "'--permission-prompts' 'none'" in command
+        settings_files = list((cwd / ".agents/mas/claude-settings").glob("*.json"))
+        assert len(settings_files) == 1
+        perms = json.loads(settings_files[0].read_text(encoding="utf-8"))["permissions"]
+        assert "Edit(member/**)" in perms["allow"]
     elif harness == "codex":
         assert "'resume'" in command and "'--sandbox' 'workspace-write'" in command
         assert 'approval_policy="never"' in command

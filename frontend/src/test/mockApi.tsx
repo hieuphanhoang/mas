@@ -5,16 +5,26 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 export type Handler = (url: URL, init?: RequestInit) => unknown;
 
-/** Routes "METHOD /path" (query ignored) to a handler returning a JSON body. Records every call. */
+export const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+
+/** The contract's Error shape. */
+export const fail = (status: number, code: string, message = code) =>
+  reply(status, { code, message, details: [], request_id: "req1", retryable: false });
+
+/** Routes "METHOD /path" (query ignored) to a handler returning a JSON body, or a full Response (see
+ *  reply) for another status or an ETag. Records every call. */
 export function mockFetch(routes: Record<string, Handler>) {
-  const calls: { method: string; url: URL; body: unknown }[] = [];
+  const calls: { method: string; url: URL; body: unknown; headers: Headers }[] = [];
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1");
     const method = (init?.method ?? "GET").toUpperCase();
-    calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: new Headers(init?.headers) });
     const h = routes[`${method} ${url.pathname}`];
     if (!h) return new Response(JSON.stringify({ code: "not_found", message: url.pathname, details: [], request_id: "x", retryable: false }), { status: 404 });
-    return new Response(JSON.stringify(h(url, init)), { status: method === "POST" ? 202 : 200, headers: { "Content-Type": "application/json" } });
+    const out = h(url, init);
+    if (out instanceof Response) return out;
+    return new Response(JSON.stringify(out), { status: method === "POST" ? 202 : 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fn);
   return calls;

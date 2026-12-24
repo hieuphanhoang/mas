@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+from queue import Queue
 import time
 
 from fastapi.testclient import TestClient
@@ -84,7 +85,7 @@ def test_fake_delivery_output_session_reuse_and_contract(live):
     assert len(calls.json()["items"]) == 2
 
 
-def test_stop_pause_cancel_resume_fifo(live):
+def test_stop_pause_cancel_resume_fifo(live, monkeypatch):
     client, app, _ = live
     stop = mutate(client, "POST", A + "/stop")
     contract_response(stop, "/projects/{project_id}/agents/{agent_id}/stop", "post")
@@ -98,6 +99,12 @@ def test_stop_pause_cancel_resume_fifo(live):
     assert mutate(client, "POST", A + "/wake").json()["code"] == "queue_paused"
     cancelled = mutate(client, "POST", P + "/calls/" + queued[1]["delivery_id"] + "/cancel")
     assert cancelled.json()["state"] == "cancelled"
+    # Hold the fake adapter's completion until the stopping-state check.
+    # Otherwise cancellation can finish between the two HTTP requests.
+    runtime = app.state.runtime
+    finish = runtime.finish
+    completed = Queue()
+    monkeypatch.setattr(runtime, "finish", lambda *args: completed.put(args))
     assert mutate(client, "POST", A + "/resume-queue").status_code == 200
     first = poll(client, P + "/calls/" + queued[0]["delivery_id"], lambda d: d["state"] == "running")
     assert client.get(queued[2]["status_url"]).json()["state"] == "queued"
@@ -105,6 +112,8 @@ def test_stop_pause_cancel_resume_fifo(live):
     assert stopped.json()["state"] == "stopping"
     assert stopped.json()["queue_paused"] is True
     assert mutate(client, "POST", A + "/resume-queue").status_code == 409
+    client.portal.call(finish, *completed.get(timeout=6))
+    monkeypatch.setattr(runtime, "finish", finish)
     poll(client, P + "/calls/" + first.json()["delivery_id"], lambda d: d["state"] == "cancelled")
     assert client.get(queued[2]["status_url"]).json()["state"] == "queued"
     mutate(client, "POST", A + "/resume-queue")
@@ -150,7 +159,9 @@ def test_active_config_and_apply_blocked(live):
 def test_owner_reply_exact_body_revision_and_retry(live):
     client, app, config = live
     assert app.state.runtime.handoff.cli.name == "vendor_handoff.py"
-    assert not (Path(config["project"]["root"]) / ".handoff/handoff.py").exists()
+    local_cli = Path(config["project"]["root"]) / ".handoff/handoff.py"
+    assert local_cli.is_file()
+    local_cli.write_text("raise RuntimeError('Owner replies must use the trusted CLI')\n")
     route = P + "/logs/main/threads/ASK-001"
     before = client.get("/api/v1" + route).json()
     text = "\r\n  Owner exact words: `quoted` $() | Unicode: caf\u00e9\r\n\r\n"

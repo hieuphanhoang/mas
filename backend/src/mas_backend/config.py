@@ -1,22 +1,109 @@
 """Portable intent validation and local, canonical path resolution."""
 import ctypes
+from functools import lru_cache
 import json
 import os
 from pathlib import Path, PurePosixPath
+import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jsonschema import Draft202012Validator
 
 from .common import Problem
 
+_REMOTE_POSIX_FS = frozenset({
+    "nfs", "nfs4", "cifs", "smb", "smb3", "smbfs", "sshfs", "fuse.sshfs",
+    "afpfs", "webdav", "davfs", "fuse.davfs", "9p", "ncpfs", "glusterfs", "ceph",
+})
+
 
 def overlap(a, b):
     return a == b or a in b.parents or b in a.parents
 
 
+@lru_cache(maxsize=64)
+def _volume_case_insensitive(anchor_or_dir: str) -> bool:
+    if os.name == "nt":
+        return True
+    if sys.platform != "darwin":
+        return False
+    # macOS APFS/HFS+ can be case-insensitive or case-sensitive per volume.
+    probe = Path(anchor_or_dir)
+    for candidate in (probe, *probe.parents):
+        name = candidate.name
+        swapped = name.swapcase()
+        if name and swapped != name:
+            alt = candidate.with_name(swapped)
+            try:
+                return candidate.exists() and alt.exists() and os.path.samefile(candidate, alt)
+            except OSError:
+                return False
+    return False
+
+
+def path_identity(path: Path) -> str:
+    """Canonical identity string for a resolved path.
+
+    Byte-identical to str(path).casefold() on Windows to preserve existing
+    manifest keys; respects volume case-sensitivity on POSIX.
+    """
+    text = str(path)
+    if os.name == "nt":
+        return text.casefold()
+    anchor = str(path.parent if not path.is_dir() else path)
+    return text.casefold() if _volume_case_insensitive(anchor) else text
+
+
+def root_identity(raw: str) -> str:
+    """Canonical registry key for a project root string."""
+    trimmed = raw.rstrip("/") or "/"
+    if os.name == "nt":
+        return trimmed.casefold()
+    return trimmed.casefold() if _volume_case_insensitive(trimmed) else trimmed
+
+
+def _is_remote_posix_mount(resolved: Path) -> bool:
+    if os.name == "nt":
+        return False
+    mountinfo = Path("/proc/self/mountinfo")
+    if mountinfo.is_file():
+        best_mount = ""
+        best_fs = ""
+        target = str(resolved)
+        try:
+            for line in mountinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.split(" - ", 1)
+                if len(parts) != 2:
+                    continue
+                left = parts[0].split()
+                right = parts[1].split()
+                if len(left) < 5 or not right:
+                    continue
+                mount_point = left[4].replace(r"\040", " ")
+                if target == mount_point or target.startswith(mount_point.rstrip("/") + "/"):
+                    if len(mount_point) > len(best_mount):
+                        best_mount = mount_point
+                        best_fs = right[0].lower()
+        except OSError:
+            return False
+        return best_fs in _REMOTE_POSIX_FS
+    return False
+
+
 def local_directory(raw):
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise Problem(422, "invalid_path", "Folders must be canonical absolute local directories.")
+    norm_raw = raw.replace("\\", "/")
+    if norm_raw.startswith("//"):
+        raise Problem(422, "invalid_path", "UNC or double-slash network paths cannot be registered.")
+    if os.name == "nt":
+        if len(norm_raw) < 3 or not norm_raw[0].isalpha() or norm_raw[1:3] != ":/":
+            raise Problem(422, "invalid_path", "Windows host requires a local drive path (e.g. D:/project).")
+    else:
+        if not norm_raw.startswith("/"):
+            raise Problem(422, "invalid_path", "POSIX host requires an absolute /path.")
     path = Path(raw)
-    if not path.is_absolute() or any(p in (".", "..") for p in raw.replace("\\", "/").split("/")[1:]):
+    if not path.is_absolute() or any(p in (".", "..") for p in norm_raw.split("/")[1:]):
         raise Problem(422, "invalid_path", "Folders must be canonical absolute local directories.")
     if os.name == "nt":
         drive_type = ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor))
@@ -24,7 +111,10 @@ def local_directory(raw):
             raise Problem(422, "invalid_path", "Network or unavailable drives cannot be registered.")
     if not path.is_dir() or path.resolve() != path.absolute():
         raise Problem(422, "invalid_path", "Folder is missing or resolves through a reparse point.")
-    return path.resolve()
+    resolved = path.resolve()
+    if _is_remote_posix_mount(resolved):
+        raise Problem(422, "invalid_path", "Network or remote filesystem mounts cannot be registered.")
+    return resolved
 
 
 def resolve(config, ref):

@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: MAS slice-1 API
-  version: 0.3.1
+  version: 0.4.0
   description: |
-    Contract 0.2.0, agreed in AGENT-004. One Windows PC, loopback
+    One local machine, loopback
     only, no login screen. GET /session bootstraps an HttpOnly SameSite=Strict
     local session cookie and a CSRF token; mutations validate token and Host/Origin.
     No wildcard CORS. Agent bearer credentials are local, scoped to a project,
@@ -160,6 +160,32 @@ paths:
       responses:
         '201': {$ref: '#/components/responses/Project'}
         default: {$ref: '#/components/responses/Error'}
+  /projects/inspect-folder:
+    post:
+      operationId: inspectFolder
+      security: [{LocalSession: [], CsrfToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      description: |
+        Owner-only inspection of a canonical local directory. Returns validated
+        draft configurations without registering a project or writing to the
+        directory. Use a new key to refresh the snapshot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [root]
+              properties:
+                root: {$ref: 'project.schema.json#/$defs/LocalRoot'}
+      responses:
+        '200':
+          description: Folder snapshot and suggested Quick Task configurations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FolderInspection'}
+        default: {$ref: '#/components/responses/Error'}
   /projects/{project_id}:
     parameters: [{$ref: '#/components/parameters/ProjectId'}]
     get:
@@ -197,8 +223,8 @@ paths:
         - {$ref: '#/components/parameters/IfMatch'}
       description: |
         Read configured files and persist a preview receipt only. No project
-        writes or commands. Receipt binds desired revision and all observed
-        file hashes (including nonexistence), expires after 15 minutes. Paths
+        writes or commands. Receipt binds desired revision and input hashes
+        (including nonexistence) and expires after 15 minutes. Paths
         resolve only inside registered local folders. Large diffs fail visibly.
         When Agent.prompt_file is omitted, preview proposes creation of
         <cwd_folder>/.agents/mas/prompts/<agent_id>.md from the versioned preamble
@@ -207,6 +233,20 @@ paths:
         if role/preamble differs; no silent overwrite. Explicit prompt_file must
         already exist/read as text or preview reports conflict. Resolved prompt
         must be readable by the agent and reserved against another generator.
+        Each log seeds missing handoff files. Existing seeds are unchanged
+        and excluded from apply hash checks. MAS manages only the invocation
+        mode and Members block in ROSTER.md. Unmanaged, duplicate or edited
+        sections conflict unless the Owner requests adoption and reviews the
+        replacement diff. An omitted body leaves adoption disabled.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                adopt_roster: {type: boolean, default: false}
       responses:
         '200':
           description: Exact file effects, conflicts and coverage warnings.
@@ -741,6 +781,37 @@ components:
   schemas:
     Id: {$ref: 'project.schema.json#/$defs/Id'}
     ProjectConfig: {$ref: 'project.schema.json'}
+    FolderInspection:
+      type: object
+      additionalProperties: false
+      required: [root, suggested_id, suggested_name, top_level_entries, warnings, has_handoff, presets]
+      properties:
+        root: {$ref: 'project.schema.json#/$defs/LocalRoot'}
+        suggested_id: {$ref: '#/components/schemas/Id'}
+        suggested_name: {type: string, minLength: 1, maxLength: 120}
+        top_level_entries: {type: array, items: {type: string}}
+        warnings: {type: array, items: {type: string}}
+        has_handoff: {type: boolean}
+        existing_roster:
+          type: object
+          description: Partial draft for Owner review. Members retain the original Markdown column names and text values.
+          additionalProperties: false
+          required: [invocation_mode, members]
+          properties:
+            invocation_mode: {type: [string, 'null'], enum: [independent, orchestrated, mixed, null]}
+            members: {type: array, items: {type: object, additionalProperties: {type: string}}}
+        presets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, label, description, config, warnings]
+            properties:
+              id: {type: string, enum: [solo, duo, fullstack]}
+              label: {type: string}
+              description: {type: string}
+              config: {$ref: '#/components/schemas/ProjectConfig'}
+              warnings: {type: array, items: {type: string}}
     ProjectEvent: {$ref: 'events.schema.json'}
     Timestamp: {$ref: 'events.schema.json#/$defs/Timestamp'}
     Revision: {$ref: 'events.schema.json#/$defs/Revision'}
@@ -1018,6 +1089,6 @@ components:
 # - live mid-turn messaging
 # - doctor/doctor-runs, commits, leases/grant/revoke, rituals/manual/scheduled runs
 # - streamed output follow (slice 1 polls bounded JSON chunks)
-# - opencode execution next; Gemini CLI after v1; remote execution excluded
+# - Gemini CLI after v1; remote execution excluded
 # Later events: session.replaced, commit.recorded, lease.changed,
 # ritual.state_changed, doctor.completed. Do not emit them under this schema.

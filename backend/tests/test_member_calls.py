@@ -21,13 +21,15 @@ from test_runtime import live, poll, P, A, REF
 def test_member_profile_rules_and_capabilities(monkeypatch):
     adapter = Adapter("claude", ["fake-claude"])
     argv = adapter.argv("model", candidate="uuid", permission_profile="member")
-    assert "Bash(uv run --no-project .handoff/handoff.py:*)" in argv
-    assert "Bash(mas call:*)" in argv
-    assert "PowerShell(uv run --no-project .handoff/handoff.py:*)" in argv
-    assert "PowerShell(mas call:*)" in argv
+    settings = Path(argv[argv.index("--settings") + 1])
+    allow = json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"]
+    assert "Bash(uv run --no-project .handoff/handoff.py:*)" in allow
+    assert "Bash(mas call:*)" in allow
+    assert "PowerShell(uv run --no-project .handoff/handoff.py:*)" in allow
+    assert "PowerShell(mas call:*)" in allow
     assert "Edit" not in argv and "Write" not in argv
     assert argv[argv.index("--permission-prompts") + 1] == "none"
-    assert "--allowedTools" not in adapter.argv("model", candidate="uuid")
+    assert "--settings" not in adapter.argv("model", candidate="uuid")
     codex = Adapter("codex", ["fake-codex"])
     member = codex.argv("model", permission_profile="member")
     assert "sandbox_workspace_write.network_access=true" in member

@@ -65,7 +65,8 @@ def test_registration_rejects_partially_qualified_paths(config, tmp_path, raw):
     assert loaded["project"]["root"] == raw
     with pytest.raises(Problem) as error:
         ConfigValidator(CONTRACT).validate(loaded)
-    assert error.value.code == "validation_error"
+    # POSIX roots pass the portable schema and are checked on the host.
+    assert error.value.code == ("invalid_path" if raw == "/folder" else "validation_error")
 
 
 def test_registration_preserves_redirect_for_validation(config, tmp_path):

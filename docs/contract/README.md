@@ -1,5 +1,12 @@
 # MAS contract v1 - slice 1
 
+Revision 0.4.0 (AGENT-011) accepts local Windows and POSIX roots and adds
+Owner-only folder inspection for Quick Task. Preview now seeds missing log
+files and projects a managed roster for each log. Existing seeds stay intact
+even when the handoff CLI updates the index after preview. To adopt an
+unmanaged or edited roster, request a new preview with `{"adopt_roster": true}`
+and review the diff before applying. Empty preview requests still work.
+
 Revision 0.3.1 adds optional `{confirm_stopped: true}` to Owner-only `resume-queue`.
 After verifying the old process/window has stopped, the Owner can clear unknown
 liveness after restart. A known live writer still blocks this operation. Session
@@ -64,7 +71,8 @@ All references resolve locally; no remote schema fetching is needed. Schemas
 describe structural validation; `x-semantic-validation` and operation prose are
 also binding (ownership, call edges, caller identity, liveness, path resolution).
 Defaults suggest wizard values; validators do not silently fill them in.
-opencode is next; `gemini: {}` is reserved, planned and not executable in v1.
+Claude, Codex and OpenCode support managed execution when available.
+The Gemini adapter is reserved for a future release.
 Rituals/leases are disabled definitions in slice 1. Later routes/events appear
 only in the final OpenAPI comment block, not in `paths` or the event union.
 

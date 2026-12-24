@@ -10,12 +10,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
 from .capabilities import probe_capabilities
 from .common import Problem, digest, token
 from .config import ConfigValidator
-from .generated import Preview, ProjectRecord, ThreadDocument
+from .generated import FolderInspection, LocalRoot, Preview, ProjectRecord, ThreadDocument
+from .inspect import inspect_folder
 from .logs import Logs
 from .scaffold import Scaffold
 from .store import Store
@@ -189,8 +191,7 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
                                 secure=request.url.scheme == "https", max_age=43200)
         return response
 
-    @app.get("/api/v1/capabilities")
-    async def capabilities_route():
+    def current_capabilities():
         value = copy.deepcopy(app.state.capabilities)
         if fake_adapter:
             value["adapters"] = [runtime.capability({"harness": h}) for h in ("claude", "codex", "opencode", "gemini", "relay")]
@@ -198,6 +199,10 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
                 description="Simulated execution. Real Codex member has Owner-approved network on; default is unchanged.")
                 for h in ("claude", "codex", "opencode") for profile in ("default", "member")]
         return value
+
+    @app.get("/api/v1/capabilities")
+    async def capabilities_route():
+        return current_capabilities()
 
     @app.get("/api/v1/projects")
     async def projects(request: Request, limit: int = Query(50, ge=1, le=100),
@@ -215,6 +220,23 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
     async def create_project(request: Request):
         data = await body(request)
         return mutation(request, data, lambda: response_record(store.register(validator.validate(data)), 201))
+
+    @app.post("/api/v1/projects/inspect-folder")
+    async def inspect_project_folder(request: Request):
+        data = await body(request)
+
+        def action():
+            if not isinstance(data, dict) or set(data) != {"root"}:
+                raise Problem(422, "validation_error", "Expected a local root only.")
+            try:
+                root = LocalRoot.model_validate(data["root"]).root
+            except ValidationError as error:
+                raise Problem(422, "invalid_path", "Expected an absolute local root with forward slashes.") from error
+            snapshot = inspect_folder(root, current_capabilities(), validator)
+            result = FolderInspection.model_validate(snapshot).model_dump(mode="json", exclude_unset=True)
+            return dict(status=200, body=result)
+
+        return mutation(request, data, action)
 
     @app.get("/api/v1/projects/{project_id}")
     async def project(project_id: str):
@@ -246,11 +268,13 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
         data = await body(request)
 
         def action():
-            if data is not None:
-                raise Problem(422, "validation_error", "Preview has no request body.")
+            options = {} if data is None else data
+            if (not isinstance(options, dict) or set(options) - {"adopt_roster"}
+                    or not isinstance(options.get("adopt_roster", False), bool)):
+                raise Problem(422, "validation_error", "Preview accepts only an optional adopt_roster boolean.")
             record = store.project(project_id)
             check_revision(request, record)
-            result = Preview.model_validate(scaffold.preview(record)).model_dump(mode="json")
+            result = Preview.model_validate(scaffold.preview(record, **options)).model_dump(mode="json")
             return dict(status=200, body=result)
 
         return mutation(request, data, action)

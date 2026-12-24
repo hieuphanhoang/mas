@@ -4,8 +4,9 @@ import { useApplyProject, useCreateProject, usePreviewProject, useProject, usePr
 import { idempotencyKey } from "../api/client";
 import type { Preview, ProjectConfig } from "../api/types";
 import { Empty, ErrorNote, Loading, Pill } from "../components/ui";
+import { PreviewView } from "../components/PreviewView";
 import { ProjectEditor } from "../components/ProjectEditor";
-import { emptyConfig, normalizeRoot } from "../lib/projectConfig";
+import { LOCAL_ROOT_RE, ROOT_HELP, emptyConfig, normalizeRoot, projectIdProblem } from "../lib/projectConfig";
 
 export function ProjectsPage() {
   const { projectId } = useParams();
@@ -20,11 +21,14 @@ function ProjectList() {
     <section>
       <div className="row row--between">
         <h1 className="h1">Projects</h1>
-        <Link className="btn" to="/projects/new">Register project</Link>
+        <div className="row">
+          <Link className="btn btn--primary" to="/projects/quick">+ Quick Task</Link>
+          <Link className="btn" to="/projects/new">Register project</Link>
+        </div>
       </div>
       <ErrorNote error={q.error} />
       {q.isLoading && <Loading />}
-      {q.data && q.data.items.length === 0 && <Empty>No project registered yet. Register one to start; nothing is written to disk until you apply.</Empty>}
+      {q.data && q.data.items.length === 0 && <Empty>No project registered yet. Start with a Quick Task, or register one by hand; nothing is written to disk until you apply.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <table className="table">
           <thead><tr><th>Name</th><th>Id</th><th>Root</th><th>Files</th><th>Agents</th><th>Running</th><th></th></tr></thead>
@@ -63,9 +67,14 @@ function RegisterProject() {
   const [root, setRoot] = useState("");
   const [tz, setTz] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const [key] = useState(() => idempotencyKey());
+  const [invalid, setInvalid] = useState<string | null>(null);
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    create.mutate({ config: emptyConfig(id.trim(), name.trim(), normalizeRoot(root), tz.trim()), key }, { onSuccess: (r) => nav(`/projects/${r.config.project.id}`) });
+    const path = normalizeRoot(root);
+    const problem = projectIdProblem(id.trim()) ?? (LOCAL_ROOT_RE.test(path) ? null : ROOT_HELP);
+    setInvalid(problem);
+    if (problem) return;
+    create.mutate({ config: emptyConfig(id.trim(), name.trim(), path, tz.trim()), key }, { onSuccess: (r) => nav(`/projects/${r.config.project.id}`) });
   };
   return (
     <section className="narrow">
@@ -74,8 +83,9 @@ function RegisterProject() {
       <form onSubmit={submit} className="form">
         <label className="field"><span>Id (slug)</span><input value={id} onChange={(e) => setId(e.target.value)} pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" required placeholder="my-project" /></label>
         <label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-        <label className="field"><span>Root folder</span><input value={root} onChange={(e) => setRoot(e.target.value)} required placeholder="D:\\projects\\x" /><span className="muted">Local drive only; backslashes are normalised.</span></label>
+        <label className="field"><span>Root folder</span><input value={root} onChange={(e) => setRoot(e.target.value)} required placeholder="D:/projects/app or /home/me/app" /><span className="muted">{ROOT_HELP} Backslashes are normalised.</span></label>
         <label className="field"><span>Timezone</span><input value={tz} onChange={(e) => setTz(e.target.value)} required /></label>
+        {invalid && <div className="note note--bad small" role="alert">{invalid}</div>}
         <ErrorNote error={create.error} />
         <div className="row"><button className="btn btn--primary" disabled={create.isPending}>Register</button><Link className="btn" to="/projects">Cancel</Link></div>
       </form>
@@ -90,6 +100,7 @@ function ProjectDetail({ id }: { id: string }) {
   const apply = useApplyProject(id);
   const [editing, setEditing] = useState(false);
   const [pv, setPv] = useState<Preview | null>(null);
+  const [adopted, setAdopted] = useState(false);
 
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorNote error={q.error} />;
@@ -101,7 +112,8 @@ function ProjectDetail({ id }: { id: string }) {
   const save = (next: ProjectConfig) => {
     update.mutate({ config: next, etag: rec.etag, key: idempotencyKey() }, { onSuccess: () => setEditing(false) });
   };
-  const runPreview = () => preview.mutate({ etag: rec.etag, key: idempotencyKey() }, { onSuccess: setPv });
+  const runPreview = (adoptRoster: boolean) =>
+    preview.mutate({ etag: rec.etag, key: idempotencyKey(), adoptRoster }, { onSuccess: (r) => { setPv(r); setAdopted(adoptRoster); } });
   const runApply = () => pv && apply.mutate({ previewId: pv.preview_id, etag: rec.etag, key: idempotencyKey() }, { onSuccess: () => setPv(null) });
 
   return (
@@ -142,45 +154,19 @@ function ProjectDetail({ id }: { id: string }) {
       {!editing ? (
         <div className="row">
           <button className="btn" onClick={startEdit}>Edit project</button>
-          <button className="btn" onClick={runPreview} disabled={preview.isPending}>Preview generated files</button>
+          <button className="btn" onClick={() => runPreview(false)} disabled={preview.isPending}>Preview generated files</button>
         </div>
       ) : (
         <ProjectEditor key={rec.revision} initial={cfg} onSave={save} onCancel={() => setEditing(false)} saving={update.isPending} error={update.error} />
       )}
       <ErrorNote error={preview.error} />
       <ErrorNote error={apply.error} />
-      {pv && <PreviewView pv={pv} onApply={runApply} applying={apply.isPending} onDiscard={() => setPv(null)} />}
+      {pv && (
+        <PreviewView pv={pv} adopted={adopted} busy={preview.isPending || apply.isPending} onAdopt={() => runPreview(true)}>
+          <button className="btn btn--primary" onClick={runApply} disabled={!pv.can_apply || preview.isPending || apply.isPending}>Apply these changes</button>
+          <button className="btn" onClick={() => setPv(null)}>Discard preview</button>
+        </PreviewView>
+      )}
     </section>
-  );
-}
-
-function PreviewView({ pv, onApply, applying, onDiscard }: { pv: Preview; onApply: () => void; applying: boolean; onDiscard: () => void }) {
-  return (
-    <div className="panel">
-      <div className="row row--between">
-        <strong>Preview {pv.preview_id}</strong>
-        <span className="muted">expires {new Date(pv.expires_at).toLocaleTimeString()}</span>
-      </div>
-      {pv.warnings.length > 0 && <ul className="note note--warn">{pv.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
-      <table className="table">
-        <thead><tr><th>File</th><th>Action</th><th>Conflict</th></tr></thead>
-        <tbody>
-          {pv.changes.map((c, i) => (
-            <tr key={i}>
-              <td><code>{c.path.folder_id}:{c.path.path}</code></td>
-              <td><Pill tone={c.action === "conflict" ? "bad" : c.action === "unchanged" ? "off" : "info"}>{c.action}</Pill></td>
-              <td>{c.conflict_reason ?? ""}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {pv.changes.filter((c) => c.diff).map((c, i) => (
-        <details key={i}><summary><code>{c.path.path}</code></summary><pre className="md__code"><code>{c.diff}</code></pre></details>
-      ))}
-      <div className="row">
-        <button className="btn btn--primary" onClick={onApply} disabled={!pv.can_apply || applying}>Apply these changes</button>
-        <button className="btn" onClick={onDiscard}>Discard preview</button>
-      </div>
-    </div>
   );
 }

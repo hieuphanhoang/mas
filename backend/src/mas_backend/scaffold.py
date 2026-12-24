@@ -5,11 +5,36 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
-from .common import Problem, digest, encoded, stamp, token, utcnow
-from .config import resolve
+from .common import Problem, digest, stamp, token, utcnow
+from .config import path_identity, resolve
+from .roster import block_hash, project_roster, roster_block
 
+BUNDLE = Path(__file__).with_name("_bundled") / "handoff"
+SEEDS = ("PROTOCOL.md", "INDEX.template.md", "CONTRIBUTING.template.md", "handoff.py", "test_handoff.py")
 MAX_FILE = 2 * 1024 * 1024
 PREAMBLE = "# MAS role prompt v1\n\nRead the project's .handoff/PROTOCOL.md and ROSTER.md before work.\nRespect ownership; record decisions in the assigned thread.\n\n## Role\n\n"
+
+
+def legacy_warnings(root, state=".handoff"):
+    found = [path.relative_to(root).as_posix() for base in (root, root / state)
+             for path in (base / "CHATLOG.md", base / "chat_logs") if path.exists()]
+    if found:
+        return [f"Legacy handoff storage found ({', '.join(found)}). Review and migrate before applying."]
+    return []
+
+
+def log_targets(config, log):
+    def ref(name):
+        return dict(folder_id=log["folder_id"], path=f"{log['relative_path']}/{name}")
+
+    for name in SEEDS:
+        data = (BUNDLE / name).read_bytes()
+        if name.endswith(".template.md"):
+            project = " ".join(config["project"]["name"].splitlines())
+            data = data.replace(b"<PROJECT>", project.encode())
+        yield ref(name.replace(".template.md", ".md")), data, "seed"
+    yield ref("threads/.gitkeep"), b"", "seed"
+    yield ref("ROSTER.md"), roster_block(config, log).encode(), "roster"
 
 
 def read_file(path):
@@ -49,7 +74,7 @@ class Scaffold:
     def __init__(self, store):
         self.store = store
 
-    def preview(self, record):
+    def preview(self, record, adopt_roster=False):
         config = record["config"]
         project_id = config["project"]["id"]
         root_folder = next(f["id"] for f in config["folders"]
@@ -62,18 +87,35 @@ class Scaffold:
             targets.append((ref, (PREAMBLE + agent["role"] + "\n").encode(), "explicit" if explicit else "prompt"))
         seen = set()
         changes, inputs, warnings = [], [], [
-            "I1 generates project intent and missing role prompts only; existing harness instructions and handoff files are preserved.",
-            "Guard coverage and live adapters are not verified in I1. Apply does not authorize dispatch.",
+            "Apply preserves harness instructions and existing handoff seeds. Review roster changes before applying.",
+            "Apply does not authorize dispatch.",
         ]
+        for log in config["logs"]:
+            base = resolve(config, dict(folder_id=log["folder_id"], path=log["relative_path"]))
+            warnings.extend(legacy_warnings(base.parent, log["relative_path"]))
+            targets.extend(log_targets(config, log))
         manifest = self.store.get("manifest", project_id) or {}
         for ref, desired, kind in targets:
             path = resolve(config, ref)
-            identity = str(path).casefold()
+            identity = path_identity(path)
             if identity in seen:
-                raise Problem(422, "generator_conflict", "Two prompt/config targets resolve to the same file.")
+                raise Problem(422, "generator_conflict", "Two scaffold targets resolve to the same file.")
             seen.add(identity)
+            # Existing seeds belong to the log. Never copy them into the
+            # receipt or check them on apply, even if sync rewrites the index.
+            if kind == "seed" and path.is_file():
+                try:
+                    existing = hash_file(path)
+                except (OSError, Problem):
+                    existing = None
+                    warnings.append(f"Preserving existing seed without a readable hash: {ref['path']}")
+                changes.append(dict(path=ref, action="unchanged", before_sha256=existing,
+                                    after_sha256=existing, diff="", conflict_reason=None))
+                continue
             conflict = None
             try:
+                if path.exists() and not path.is_file():
+                    raise OSError("Expected a regular file.")
                 before = read_file(path)
                 before_text = before.decode("utf-8") if before is not None else ""
             except (OSError, UnicodeError) as error:
@@ -83,7 +125,16 @@ class Scaffold:
             before_hash = digest(before) if before is not None else None
             after = desired
             action = "create" if before is None else "update"
-            if kind == "explicit":
+            if kind == "roster" and not conflict:
+                block = desired.decode()
+                if before is None:
+                    after = ("# ROSTER\n\n" + block + "\n").encode()
+                else:
+                    proposed, conflict = project_roster(before_text, block, manifest.get(identity), adopt_roster)
+                    after = proposed.encode()
+                    if after == before:
+                        action = "unchanged"
+            elif kind == "explicit":
                 after = before
                 action = "unchanged"
                 if before is None:
@@ -107,8 +158,10 @@ class Scaffold:
                                 after_sha256=digest(after) if after is not None else None,
                                 diff=diff, conflict_reason=conflict))
             inputs.append(dict(ref=ref, identity=identity, before=before_hash,
-                               after=digest(after) if after is not None else None,
-                               text=after.decode() if after is not None else None, action=action))
+                               after=changes[-1]["after_sha256"],
+                               text=after.decode() if action in ("create", "update") else None,
+                               kind=kind, action=action,
+                               block_hash=block_hash(desired.decode()) if kind == "roster" else None))
         preview = dict(preview_id=token(), project_id=project_id, revision=record["revision"],
                        expires_at=stamp(utcnow() + timedelta(minutes=15)),
                        can_apply=all(c["action"] != "conflict" for c in changes), changes=changes, warnings=warnings)
@@ -130,8 +183,10 @@ class Scaffold:
         if journal and journal["state"] == "complete":
             return record
         # Check EVERY input before writing the first file. Re-resolve paths now.
-        for item in saved["inputs"]:
+        for index, item in enumerate(saved["inputs"]):
             path = resolve(record["config"], item["ref"])
+            if item.get("kind") == "seed" and journal and index in journal["completed"]:
+                continue
             actual = hash_file(path)
             allowed = {item["before"]}
             if journal and item["action"] in ("create", "update"):
@@ -147,7 +202,11 @@ class Scaffold:
         try:
             manifest = self.store.get("manifest", preview["project_id"]) or {}
             for index, item in enumerate(saved["inputs"]):
+                if item.get("kind") == "roster":
+                    manifest[item["identity"]] = item["block_hash"]
                 if item["action"] not in ("create", "update"):
+                    continue
+                if item.get("kind") == "seed" and index in journal["completed"]:
                     continue
                 path = resolve(record["config"], item["ref"])
                 actual = hash_file(path)
@@ -162,7 +221,8 @@ class Scaffold:
                     # Direct external writers have a check/replace race; the journal
                     # never claims filesystem-wide locking over other processes.
                     atomic_write(path, item["text"].encode(), create=item["before"] is None)
-                manifest[item["identity"]] = item["after"]
+                if item.get("kind") not in ("seed", "roster"):
+                    manifest[item["identity"]] = item["after"]
                 if index not in journal["completed"]:
                     journal["completed"].append(index)
                 self.store.put("journal", preview_id, journal)

@@ -1,6 +1,6 @@
 # Pytest changes
 
-109 passed, up from 105 passed and 1 failed. Three new cases cover
-drive-relative paths, rooted paths without a drive, and junctions.
-The capability test passed with access to the installed executable path.
-Runtime decreased from 34.34s to 33.01s.
+128 passed, up from 126 passed and 1 failed. The FIFO stop/resume test
+now controls cancellation timing. The new Quick Task test verifies that
+retrying the initial manual message creates only one thread.
+Runtime decreased from 60.06s to 56.71s.

@@ -5,6 +5,7 @@ import { useTheme } from "./theme";
 import { useInbox } from "../api/queries";
 import type { Inbox } from "../api/types";
 import { ProjectsPage } from "../pages/ProjectsPage";
+import { QuickTaskPage } from "../pages/QuickTaskPage";
 import { AgentsPage } from "../pages/AgentsPage";
 import { ThreadsPage } from "../pages/ThreadsPage";
 import { InboxPage } from "../pages/InboxPage";
@@ -102,6 +103,7 @@ function Shell() {
         <Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/projects/quick" element={<QuickTaskPage />} />
           <Route path="/projects/:projectId" element={<ProjectsPage />} />
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/agents/:projectId" element={<AgentsPage />} />

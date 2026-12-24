@@ -7,11 +7,37 @@ import base64
 import csv
 import hashlib
 import io
+import json
 from pathlib import Path
+import tarfile
 import tomllib
 import zipfile
 
 ROOT = Path(__file__).parent
+
+
+def _verify_bundled_handoff(src_root: Path):
+    handoff_dir = src_root / "mas_backend" / "_bundled" / "handoff"
+    manifest_path = handoff_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Missing bundled handoff manifest: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for name, expected in manifest.get("files", {}).items():
+        target = handoff_dir / name
+        if not target.is_file():
+            raise RuntimeError(f"Missing bundled handoff asset: {target}")
+        actual = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual != expected:
+            raise RuntimeError(f"Bundled handoff SHA256 mismatch for {name}: {actual} != {expected}")
+
+
+def _package_files(src_root: Path):
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo"):
+            continue
+        yield path
 
 
 def _build(wheel_directory, editable=False):
@@ -27,10 +53,11 @@ def _build(wheel_directory, editable=False):
         f"{info}/WHEEL": b"Wheel-Version: 1.0\nGenerator: mas-stdlib\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         f"{info}/entry_points.txt": b"[console_scripts]\nmas = mas_backend.cli:main\n",
     }
+    _verify_bundled_handoff(ROOT / "src")
     if editable:
         files["mas_backend.pth"] = (str(ROOT / "src") + "\n").encode()
     else:
-        for path in (ROOT / "src").rglob("*.py"):
+        for path in _package_files(ROOT / "src"):
             files[path.relative_to(ROOT / "src").as_posix()] = path.read_bytes()
     rows = []
     for path, data in files.items():
@@ -53,3 +80,25 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
 
 def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
     return _build(wheel_directory, editable=True)
+
+
+def build_sdist(sdist_directory, config_settings=None):
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    name = project["name"].replace("-", "_")
+    version = project["version"]
+    _verify_bundled_handoff(ROOT / "src")
+    prefix = f"{name}-{version}"
+    filename = f"{prefix}.tar.gz"
+    metadata = (f"Metadata-Version: 2.3\nName: {project['name']}\nVersion: {version}\n"
+                f"Requires-Python: {project['requires-python']}\n")
+    metadata += "".join(f"Requires-Dist: {dep}\n" for dep in project["dependencies"])
+    with tarfile.open(Path(sdist_directory) / filename, "w:gz") as tar:
+        pkg_info = metadata.encode("utf-8")
+        info = tarfile.TarInfo(f"{prefix}/PKG-INFO")
+        info.size = len(pkg_info)
+        tar.addfile(info, io.BytesIO(pkg_info))
+        for rel in ("pyproject.toml", "build_backend.py"):
+            tar.add(ROOT / rel, arcname=f"{prefix}/{rel}")
+        for path in _package_files(ROOT / "src"):
+            tar.add(path, arcname=f"{prefix}/{path.relative_to(ROOT).as_posix()}")
+    return filename

@@ -80,25 +80,30 @@ def test_member_launch_has_exact_handoff_and_owned_edits(harness, tmp_path, monk
     else:
         argv = record["argv"]
         assert "Edit" not in argv and "Write" not in argv
+        assert "--settings" in argv
+        settings_path = Path(argv[argv.index("--settings") + 1])
+        assert settings_path.is_file()
+        perms = json.loads(settings_path.read_text(encoding="utf-8"))["permissions"]
+        allows = perms["allow"]
         def absolute(path):
             text = path.as_posix()
             return "//" + (path.drive[0].lower() + text[2:] if os.name == "nt" else text.lstrip("/"))
-        edits = {rule for rule in argv if rule.startswith("Edit(")}
+        edits = {rule for rule in allows if rule.startswith("Edit(")}
         assert edits == {
             f"Edit({absolute(owned)})", f"Edit({absolute(owned)}/**)",
             "Edit(qwen)", "Edit(qwen/**)",
             f"Edit({absolute(owned_file)})",
             f"Edit({absolute(external)})", f"Edit({absolute(external)}/**)",
         }
-        assert not any(rule.startswith("Write(") for rule in argv)
+        assert not any(rule.startswith("Write(") for rule in allows)
         for tool in ("Bash", "PowerShell"):
             for value in command_paths:
                 for quoted in (value, '"' + value + '"', "'" + value + "'"):
-                    assert f"{tool}({quoted} call:*)" in argv
-                    assert f"{tool}({quoted} serve:*)" not in argv
+                    assert f"{tool}({quoted} call:*)" in allows
+                    assert f"{tool}({quoted} serve:*)" not in allows
             for value in (str(script), script.as_posix()):
-                assert f'{tool}(uv run --no-project "{value}":*)' in argv
-        assert not any("elsewhere" in rule for rule in argv)
+                assert f'{tool}(uv run --no-project "{value}":*)' in allows
+        assert not any("elsewhere" in rule for rule in allows)
 
 
 def test_claude_windows_path_normalization():
@@ -115,6 +120,24 @@ def test_default_profile_does_not_gain_member_permissions(tmp_path):
     assert permission["edit"] == permission["bash"] == "deny"
     argv = Adapter("claude", ["fake"]).argv("exact", owned_paths=[tmp_path / "owned"])
     assert "--allowedTools" not in argv
+    assert "--settings" not in argv
+
+
+def test_claude_member_many_owned_directories_stay_under_windows_argv_limit(tmp_path):
+    dirs = []
+    for i in range(20):
+        d = tmp_path / f"module_package_{i:02d}"
+        d.mkdir()
+        dirs.append(d)
+    adapter = Adapter("claude", ["claude.exe"])
+    argv = adapter.argv("claude-opus-5-5", session_id="11111111-1111-4111-8111-111111111111",
+                        permission_profile="member", owned_paths=dirs,
+                        handoff_paths=[tmp_path / ".handoff/handoff.py"], cwd=tmp_path)
+    import subprocess
+    assert len(subprocess.list2cmdline(argv)) < 2000
+    settings_path = Path(argv[argv.index("--settings") + 1])
+    perms = json.loads(settings_path.read_text(encoding="utf-8"))["permissions"]
+    assert any("Edit(module_package_19/**)" == r for r in perms["allow"])
 
 
 def test_claude_member_owned_python_commands(tmp_path):
@@ -129,10 +152,9 @@ def test_claude_member_owned_python_commands(tmp_path):
     ))
     assert result.reason is None
     argv = json.loads((tmp_path / "claude.jsonl").read_text(encoding="utf-8"))["argv"]
-    def section(flag):
-        values = argv[argv.index(flag) + 1:]
-        return values[:next((i for i, value in enumerate(values) if value.startswith("--")), len(values))]
-    allows, denies = section("--allowedTools"), section("--disallowedTools")
+    settings_path = Path(argv[argv.index("--settings") + 1])
+    perms = json.loads(settings_path.read_text(encoding="utf-8"))["permissions"]
+    allows, denies = perms["allow"], perms["deny"]
     def matches(rule, tool, command):
         if not rule.startswith(tool + "("):
             return False

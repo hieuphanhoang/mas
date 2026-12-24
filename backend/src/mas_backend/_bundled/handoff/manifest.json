@@ -1,0 +1,11 @@
+{
+  "source": "agents-collaboration-protocol",
+  "files": {
+    "CONTRIBUTING.template.md": "0b061bd39f1befaff78e9e87271ebe0e51e1045141ac31b04bb41fe61e359c0b",
+    "INDEX.template.md": "a4709cecd098071f12b95facb797500087083ee70ce0a4fa181f3ef8501ab3d7",
+    "PROTOCOL.md": "53e3ef4ba98d6fe9f5fa617b4d542f4ba011e3f06279f554f0878f4505234509",
+    "ROSTER.template.md": "4107e761f75ce63f4fc5be427bfe1cb2ed76e056dc357615123cda07d4dc9b00",
+    "handoff.py": "c2dd7cb991e35d58efb6e77107d5f71b9a832a37500988a42e68f06ea8d70676",
+    "test_handoff.py": "0ba5b27f67c6d03eb5d0576caf9933b382204fae85d31de33349565571546685"
+  }
+}

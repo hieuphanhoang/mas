@@ -1,7 +1,9 @@
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import socket
 
 import uvicorn
 
@@ -9,6 +11,24 @@ from .app import create_app
 from .common import Problem
 
 REPO = Path(__file__).resolve().parents[3]
+
+
+def bind_loopback_socket(host: str, port: int) -> socket.socket:
+    """Bind the loopback TCP listener before starting FastAPI lifespan/queue pump."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        elif os.name != "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen(128)
+        sock.setblocking(False)
+        return sock
+    except OSError:
+        sock.close()
+        raise
 
 
 def load_registration(path):
@@ -62,7 +82,6 @@ def main():
             print(json.dumps(agent_call(args.agent, args.thread, args.log, args.note), ensure_ascii=False))
             return
         if args.command == "smoke-adapters":
-            import asyncio
             from .smoke import plan, run_smoke
             models = dict(claude=args.claude_model, codex=args.codex_model)
             if args.harness != "both":
@@ -84,19 +103,25 @@ def main():
         # No reload/workers: one registry/process owner. A second service process
         # using this state directory is rejected by the held OS lock below.
         with state_lock(args.state_dir.resolve()):
-            app = create_app(args.state_dir.resolve(), args.contract_dir.resolve(), args.static_dir.resolve(), origins,
-                             fake_adapter=args.fake_adapter, real_adapters=args.real_adapters)
-            app.state.runtime.api_url = f"http://{'[' + args.host + ']' if ':' in args.host else args.host}:{args.port}/api/v1"
+            sock = bind_loopback_socket(args.host, args.port)
             try:
-                if args.register:
-                    config = app.state.validator.validate(load_registration(args.register))
-                    record = app.state.store.register(config, first_run=True)
-                    app.state.store.db.commit()
-                    print(f"Registered {record['config']['project']['id']}: {record['scaffold_state']} (no apply)")
-                uvicorn.run(app, host=args.host, port=args.port, workers=1, access_log=False,
-                            proxy_headers=False)
+                actual_port = sock.getsockname()[1]
+                app = create_app(args.state_dir.resolve(), args.contract_dir.resolve(), args.static_dir.resolve(), origins,
+                                 fake_adapter=args.fake_adapter, real_adapters=args.real_adapters)
+                app.state.runtime.api_url = f"http://{'[' + args.host + ']' if ':' in args.host else args.host}:{actual_port}/api/v1"
+                try:
+                    if args.register:
+                        config = app.state.validator.validate(load_registration(args.register))
+                        record = app.state.store.register(config, first_run=True)
+                        app.state.store.db.commit()
+                        print(f"Registered {record['config']['project']['id']}: {record['scaffold_state']} (no apply)")
+                    server_cfg = uvicorn.Config(app, host=args.host, port=actual_port, workers=1,
+                                                access_log=False, proxy_headers=False)
+                    asyncio.run(uvicorn.Server(server_cfg).serve(sockets=[sock]))
+                finally:
+                    app.state.store.db.close()
             finally:
-                app.state.store.db.close()
+                sock.close()
     except (OSError, ValueError, Problem) as error:
         parser.error(str(error))
 

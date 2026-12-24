@@ -108,6 +108,7 @@ export function AgentsPage() {
         <div className="row">
           <ProjectPicker value={projectId} onChange={(id) => nav(`/agents/${id}`)} />
           <StreamPill state={stream.state} reason={stream.resetReason} />
+          <Link className="btn btn--primary" to="/projects/quick">+ Quick Task</Link>
         </div>
         {agents.data && (
           <div className="stats" role="group" aria-label="Agent states">

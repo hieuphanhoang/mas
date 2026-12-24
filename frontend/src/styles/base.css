@@ -366,3 +366,24 @@ body.resizing { cursor: col-resize; user-select: none; }
 .session__cmd { display: block; font: 12px/1.45 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; white-space: pre-wrap; word-break: break-all; user-select: all; }
 .conversation { height: 42vh; min-height: 120px; max-height: 85vh; resize: vertical; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 12px; background: var(--surface); font-size: 13px; }
 .conversation .md p { margin: 5px 0; }
+
+/* ---------------------------------------------------------------- quick task */
+.quick { max-width: 1040px; }
+.check { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.presets, .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; align-items: start; }
+.presets { align-items: stretch; margin-bottom: 12px; }
+.preset {
+  display: flex; flex-direction: column; gap: 6px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  padding: 14px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
+}
+.preset strong { font: 700 17px/1.1 var(--display); letter-spacing: 0.04em; }
+.preset .badges { margin-top: auto; }
+.preset:hover { border-color: var(--ink-2); }
+.preset--on { border-color: var(--chart); background: var(--chart-soft); box-shadow: 0 0 0 1px var(--chart) inset; }
+.card { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.card .field input, .card .field select { min-width: 0; width: 100%; }
+.badge--add { cursor: pointer; }
+.badge--add:hover { border-color: var(--chart); color: var(--chart); }
+.steps { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 14px; }
+.step { min-width: 0; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.step > .form { margin-top: 10px; }

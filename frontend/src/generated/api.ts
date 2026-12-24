@@ -94,6 +94,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/inspect-folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Owner-only inspection of a canonical local directory. Returns validated
+         *     draft configurations without registering a project or writing to the
+         *     directory. Use a new key to refresh the snapshot.
+         */
+        post: operations["inspectFolder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -132,8 +153,8 @@ export interface paths {
         put?: never;
         /**
          * @description Read configured files and persist a preview receipt only. No project
-         *     writes or commands. Receipt binds desired revision and all observed
-         *     file hashes (including nonexistence), expires after 15 minutes. Paths
+         *     writes or commands. Receipt binds desired revision and input hashes
+         *     (including nonexistence) and expires after 15 minutes. Paths
          *     resolve only inside registered local folders. Large diffs fail visibly.
          *     When Agent.prompt_file is omitted, preview proposes creation of
          *     <cwd_folder>/.agents/mas/prompts/<agent_id>.md from the versioned preamble
@@ -142,6 +163,11 @@ export interface paths {
          *     if role/preamble differs; no silent overwrite. Explicit prompt_file must
          *     already exist/read as text or preview reports conflict. Resolved prompt
          *     must be readable by the agent and reserved against another generator.
+         *     Each log seeds missing handoff files. Existing seeds are unchanged
+         *     and excluded from apply hash checks. MAS manages only the invocation
+         *     mode and Members block in ROSTER.md. Unmanaged, duplicate or edited
+         *     sections conflict unless the Owner requests adoption and reviews the
+         *     replacement diff. An omitted body leaves adoption disabled.
          */
         post: operations["previewProject"];
         delete?: never;
@@ -630,6 +656,30 @@ export interface components {
     schemas: {
         Id: string;
         ProjectConfig: components["schemas"]["project.schema"];
+        FolderInspection: {
+            root: components["schemas"]["LocalRoot"];
+            suggested_id: components["schemas"]["Id"];
+            suggested_name: string;
+            top_level_entries: string[];
+            warnings: string[];
+            has_handoff: boolean;
+            /** @description Partial draft for Owner review. Members retain the original Markdown column names and text values. */
+            existing_roster?: {
+                /** @enum {string|null} */
+                invocation_mode: "independent" | "orchestrated" | "mixed" | null;
+                members: {
+                    [key: string]: string;
+                }[];
+            };
+            presets: {
+                /** @enum {string} */
+                id: "solo" | "duo" | "fullstack";
+                label: string;
+                description: string;
+                config: components["schemas"]["project.schema"];
+                warnings: string[];
+            }[];
+        };
         ProjectEvent: components["schemas"]["events.schema"];
         /**
          * Format: date-time
@@ -900,7 +950,7 @@ export interface components {
         };
         /** @description Folder-relative forward-slash path; '.' means the folder itself. No traversal or drive prefix. Canonical resolution is also mandatory. */
         RelativePath: string;
-        /** @description Absolute local Windows directory, forward slashes. Backend rejects UNC, network-mapped drives, remote/reparse escapes and noncanonical dot segments. No paths to executable commands. */
+        /** @description Absolute local Windows or POSIX directory with forward slashes. Backend checks host syntax and rejects UNC, remote mounts, reparse escapes and noncanonical dot segments. */
         LocalRoot: string;
         PathRef: {
             folder_id: components["schemas"]["Id"];
@@ -1117,14 +1167,14 @@ export interface components {
             adapter_options: {
                 claude: components["schemas"]["ManagedAdapterOptions"];
                 codex: components["schemas"]["ManagedAdapterOptions"];
-                /** @description Reserved for the next adapter; no launch configuration in slice 1. */
+                /** @description Executable adapter. Select the model and permission profile on each agent. */
                 opencode: Record<string, never>;
                 /** @description Reserved fourth process adapter. Planned, not in v1; commands/hooks/ID format unverified. */
                 gemini: Record<string, never>;
             };
             $defs: {
                 Id: string;
-                /** @description Absolute local Windows directory, forward slashes. Backend rejects UNC, network-mapped drives, remote/reparse escapes and noncanonical dot segments. No paths to executable commands. */
+                /** @description Absolute local Windows or POSIX directory with forward slashes. Backend checks host syntax and rejects UNC, remote mounts, reparse escapes and noncanonical dot segments. */
                 LocalRoot: string;
                 /** @description Folder-relative forward-slash path; '.' means the folder itself. No traversal or drive prefix. Canonical resolution is also mandatory. */
                 RelativePath: string;
@@ -1663,6 +1713,35 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    inspectFolder: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    root: components["schemas"]["LocalRoot"];
+                };
+            };
+        };
+        responses: {
+            /** @description Folder snapshot and suggested Quick Task configurations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderInspection"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getProject: {
         parameters: {
             query?: never;
@@ -1712,7 +1791,14 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @default false */
+                    adopt_roster?: boolean;
+                };
+            };
+        };
         responses: {
             /** @description Exact file effects, conflicts and coverage warnings. */
             200: {

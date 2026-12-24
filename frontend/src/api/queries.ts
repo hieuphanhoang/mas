@@ -7,12 +7,15 @@ import type {
   CallRequest,
   Capabilities,
   Delivery,
+  FolderInspection,
   IndexSection,
   Inbox,
+  InspectFolderRequest,
   LogIndex,
   LogList,
   MessageRequest,
   Preview,
+  PreviewRequest,
   ProjectConfig,
   ProjectList,
   ProjectRecord,
@@ -122,10 +125,21 @@ export function useReplyAsOwner() {
   });
 }
 
+/** Read-only folder snapshot. Reuse the key to repeat one request; a new key takes a new snapshot. */
+export function useInspectFolder() {
+  return useMutation({
+    mutationFn: async (v: { root: string; key: string }) =>
+      (await post<FolderInspection>("/projects/inspect-folder", { root: v.root } satisfies InspectFolderRequest, { idempotencyKey: v.key })).data,
+  });
+}
+
 export function useCreateProject() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (v: { config: ProjectConfig; key: string }) => (await post<ProjectRecord>("/projects", v.config, { idempotencyKey: v.key })).data,
+    mutationFn: async (v: { config: ProjectConfig; key: string }) => {
+      const r = await post<ProjectRecord>("/projects", v.config, { idempotencyKey: v.key });
+      return { ...r.data, etag: r.etag ?? `"${r.data.revision}"` };
+    },
     onSuccess: () => void qc.invalidateQueries({ queryKey: keys.projects }),
   });
 }
@@ -144,7 +158,10 @@ export function useUpdateProject(id: string) {
 
 export function usePreviewProject(id: string) {
   return useMutation({
-    mutationFn: async (v: { etag: string; key: string }) => (await post<Preview>(`${p(id)}/preview`, undefined, { ifMatch: v.etag, idempotencyKey: v.key })).data,
+    mutationFn: async (v: { etag: string; key: string; adoptRoster?: boolean }) => {
+      const body: PreviewRequest | undefined = v.adoptRoster ? { adopt_roster: true } : undefined;
+      return (await post<Preview>(`${p(id)}/preview`, body, { ifMatch: v.etag, idempotencyKey: v.key })).data;
+    },
   });
 }
 

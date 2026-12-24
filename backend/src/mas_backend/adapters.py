@@ -18,7 +18,7 @@ import subprocess
 import sysconfig
 import uuid
 
-from .guard_paths import handoff_commands, claude_edits, claude_python, mas_commands
+from .guard_paths import claude_member_rules, write_claude_settings
 
 
 class AdapterError(Exception):
@@ -342,13 +342,9 @@ class Adapter:
             if effort:
                 args += ["--effort", effort]
             if permission_profile == "member" and not smoke:
-                python_allow, python_deny = claude_python(owned_paths, cwd)
-                deny_index = args.index("--disallowedTools", len(self.command)) + 2
-                args[deny_index:deny_index] = python_deny
-                args += ["--allowedTools",
-                         *[tool + "(" + command + ":*)" for tool in ("Bash", "PowerShell")
-                           for command in [*mas_commands(), *handoff_commands(handoff_paths)]],
-                         *claude_edits(owned_paths, cwd), *python_allow]
+                allow, deny = claude_member_rules(owned_paths, handoff_paths, cwd)
+                settings_path = write_claude_settings(allow, deny, cwd)
+                args += ["--settings", str(settings_path)]
             if smoke:
                 args += [
                     "--tools",
@@ -357,6 +353,8 @@ class Adapter:
                     "--mcp-config",
                     '{"mcpServers":{}}',
                 ]
+            if os.name == "nt" and len(subprocess.list2cmdline([str(a) for a in args if a is not None])) > 30000:
+                raise AdapterError("command_too_long")
             return args
         args = [
             *self.command,

@@ -67,11 +67,19 @@ class Level(BaseModel):
 
 
 class LocalRoot(
-    RootModel[constr(pattern=r'^[A-Za-z]:/[^\\:\u0000]*$', max_length=1024)]
+    RootModel[
+        constr(
+            pattern=r'^([A-Za-z]:/[^\\:\u0000]*|/([^/\\:\u0000][^\\:\u0000]*)?)$',
+            max_length=1024,
+        )
+    ]
 ):
-    root: constr(pattern=r'^[A-Za-z]:/[^\\:\u0000]*$', max_length=1024) = Field(
+    root: constr(
+        pattern=r'^([A-Za-z]:/[^\\:\u0000]*|/([^/\\:\u0000][^\\:\u0000]*)?)$',
+        max_length=1024,
+    ) = Field(
         ...,
-        description='Absolute local Windows directory, forward slashes. Backend rejects UNC, network-mapped drives, remote/reparse escapes and noncanonical dot segments. No paths to executable commands.',
+        description='Absolute local Windows or POSIX directory with forward slashes. Backend checks host syntax and rejects UNC, remote mounts, reparse escapes and noncanonical dot segments.',
     )
 
 
@@ -119,6 +127,27 @@ class RelativePath(
         ...,
         description="Folder-relative forward-slash path; '.' means the folder itself. No traversal or drive prefix. Canonical resolution is also mandatory.",
     )
+
+
+class InvocationMode(Enum):
+    independent = 'independent'
+    orchestrated = 'orchestrated'
+    mixed = 'mixed'
+    NoneType_None = None
+
+
+class ExistingRoster(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    invocation_mode: InvocationMode | None
+    members: list[dict[str, str]]
+
+
+class Id2(StrEnum):
+    solo = 'solo'
+    duo = 'duo'
+    fullstack = 'fullstack'
 
 
 class State(Enum):
@@ -906,6 +935,34 @@ class ProjectRecord(BaseModel):
     event_cursor: EventCursor
 
 
+class Preset(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: Id2
+    label: str
+    description: str
+    config: ProjectConfig
+    warnings: list[str]
+
+
+class FolderInspection(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    root: LocalRoot
+    suggested_id: Id
+    suggested_name: constr(min_length=1, max_length=120)
+    top_level_entries: list[str]
+    warnings: list[str]
+    has_handoff: bool
+    existing_roster: ExistingRoster | None = Field(
+        None,
+        description='Partial draft for Owner review. Members retain the original Markdown column names and text values.',
+    )
+    presets: list[Preset]
+
+
 class Type_1(Enum):
     project_changed = 'project.changed'
     agent_status_changed = 'agent.status_changed'
@@ -1375,7 +1432,7 @@ class AdapterOptions(BaseModel):
     codex: ManagedAdapterOptions
     opencode: dict[str, Any] = Field(
         ...,
-        description='Reserved for the next adapter; no launch configuration in slice 1.',
+        description='Executable adapter. Select the model and permission profile on each agent.',
         max_length=0,
     )
     gemini: dict[str, Any] = Field(

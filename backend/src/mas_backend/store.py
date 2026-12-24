@@ -5,6 +5,7 @@ import threading
 from datetime import timedelta
 
 from .common import Problem, digest, encoded, stamp, token, utcnow
+from .config import root_identity
 
 
 class Store:
@@ -108,14 +109,15 @@ class Store:
     def save_project(self, record):
         project = record["config"]["project"]
         self.db.execute("INSERT OR REPLACE INTO projects VALUES (?,?,?)",
-                        (project["id"], project["root"].casefold().rstrip("/"), encoded(record).decode()))
+                        (project["id"], root_identity(project["root"]), encoded(record).decode()))
 
     def register(self, config, first_run=False):
         project = config["project"]
+        new_root_key = root_identity(project["root"])
         for old in self.projects():
             existing = old["config"]["project"]
             same_id = existing["id"] == project["id"]
-            same_root = existing["root"].casefold().rstrip("/") == project["root"].casefold().rstrip("/")
+            same_root = root_identity(existing["root"]) == new_root_key
             if same_id or same_root:
                 if first_run and same_id and same_root:
                     return old

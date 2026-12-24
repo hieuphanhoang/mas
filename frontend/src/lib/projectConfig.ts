@@ -9,6 +9,18 @@ export type Folder = ProjectConfig["folders"][number];
 export type CallEdge = ProjectConfig["call_policy"]["allowed_edges"][number];
 
 export const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/** LocalRoot of docs/contract/project.schema.json: "D:/x" or "/x", never "//server/share". */
+export const LOCAL_ROOT_RE = /^([A-Za-z]:\/[^\\:\u0000]*|\/([^/\\:\u0000][^\\:\u0000]*)?)$/;
+export const ROOT_HELP = "Use an absolute local folder such as D:/projects/app or /home/me/app. Network paths (//server/share) are not supported.";
+
+/** Ids that the /projects/:id route uses for its own pages. */
+const RESERVED_IDS = ["new", "quick"];
+
+export function projectIdProblem(id: string): string | null {
+  if (!ID_RE.test(id)) return "The project id must be letters, digits, - or _, starting with a letter or digit (64 at most).";
+  if (RESERVED_IDS.includes(id)) return `The project id "${id}" is used by a page of this app. Choose another.`;
+  return null;
+}
 
 /** Minimal valid config for a new project; the Owner fills it in with the editor. */
 export function emptyConfig(id: string, name: string, root: string, timezone: string): ProjectConfig {
@@ -27,10 +39,15 @@ export function emptyConfig(id: string, name: string, root: string, timezone: st
   };
 }
 
-/** "D:\x\" -> "D:/x"; the schema wants absolute local paths with forward slashes. */
+/** "D:\x\" -> "D:/x", "/home/me/" -> "/home/me", "/" stays "/". A leading "//" is kept, so a network
+ *  path is rejected by LOCAL_ROOT_RE instead of silently turning into a local one. */
 export function normalizeRoot(input: string): string {
-  const s = input.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return s.length === 2 && s[1] === ":" ? s + "/" : s;
+  const raw = input.trim().replace(/\\/g, "/");
+  const lead = raw.startsWith("//") ? "/" : "";
+  const s = lead + raw.slice(lead.length).replace(/\/{2,}/g, "/");
+  if (s === "/" || s === "//") return s;
+  const trimmed = s.replace(/\/$/, "");
+  return /^[A-Za-z]:$/.test(trimmed) ? trimmed + "/" : trimmed;
 }
 
 export function slug(s: string): string {
@@ -56,6 +73,24 @@ export function textToPathRefs(text: string, defaultFolder: string): PathRef[] {
     });
 }
 
+const DEFAULT_MODEL: Record<AgentConfig["harness"], string> = {
+  claude: "claude-opus-5-5", codex: "gpt-6-astra", opencode: "", gemini: "", relay: "manual",
+};
+
+/** Codex "member" opens outbound network access, so only the Owner's explicit opt-in selects it. */
+export const defaultProfile = (h: AgentConfig["harness"]) => (h === "claude" || h === "opencode" ? "member" : "default");
+
+/** Switch an agent's harness. Model, effort and permissions belong to the old harness, so they restart
+ *  from the new one's defaults; a Codex network opt-in never survives a switch. */
+export function withHarness(a: AgentConfig, harness: AgentConfig["harness"]): AgentConfig {
+  if (a.harness === harness) return a;
+  const next: AgentConfig = { ...a, harness, model: DEFAULT_MODEL[harness], permission_profile: defaultProfile(harness) };
+  delete next.effort;
+  if (harness === "relay") { next.invocation = "relay"; next.launch_mode = "manual"; }
+  else if (a.harness === "relay") { next.invocation = "callable"; next.launch_mode = "managed"; }
+  return next;
+}
+
 export function newAgent(cfg: ProjectConfig, harness: AgentConfig["harness"] = "claude"): AgentConfig {
   const n = cfg.agents.length + 1;
   let id = `agent-${n}`;
@@ -67,7 +102,7 @@ export function newAgent(cfg: ProjectConfig, harness: AgentConfig["harness"] = "
     level_id: cfg.levels[0]?.id ?? "",
     role: "",
     harness,
-    model: harness === "claude" ? "claude-opus-5-5" : harness === "codex" ? "gpt-6-astra" : "",
+    model: DEFAULT_MODEL[harness],
     cwd_folder_id: cfg.folders[0]?.id ?? "root",
     owns: [],
     reads: [{ folder_id: cfg.folders[0]?.id ?? "root", path: "." }],
@@ -76,7 +111,7 @@ export function newAgent(cfg: ProjectConfig, harness: AgentConfig["harness"] = "
     log_duty: "member",
     invocation: relay ? "relay" : "callable",
     launch_mode: relay ? "manual" : "managed",
-    permission_profile: "default",
+    permission_profile: defaultProfile(harness),
   };
 }
 
@@ -113,6 +148,16 @@ export function normalize(cfg: ProjectConfig): ProjectConfig {
   return { ...cfg, agents, logs, call_policy: { ...cfg.call_policy, allowed_edges: edges } };
 }
 
+const cleanPath = (p: string) => p.replace(/^(\.\/)+/, "").replace(/\/+$/, "") || ".";
+
+function pathsOverlap(a: string, b: string): boolean {
+  const x = cleanPath(a), y = cleanPath(b);
+  return x === "." || y === "." || x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
+}
+
+/** Glob characters in a path may widen the harness's edit rules (Next.js "[slug]" folders). */
+export const hasGlob = (path: string) => /[*?[\]]/.test(path);
+
 export interface Hint { where: string; message: string }
 
 /** Early hints only; the backend's 422 details remain the authoritative list. */
@@ -145,6 +190,12 @@ export function hints(cfg: ProjectConfig): Hint[] {
       const x = owns[i], y = owns[j];
       if (x.a !== y.a && (x.k === y.k || x.k.startsWith(y.k + "/") || y.k.startsWith(x.k + "/") || x.k.endsWith(":.") || y.k.endsWith(":.")))
         out.push({ where: "ownership", message: `${x.a} and ${y.a} overlap at ${x.k} / ${y.k}` });
+    }
+  const reserved = [...cfg.guard_policy.protected_paths, ...cfg.logs.map((l) => ({ folder_id: l.folder_id, path: l.relative_path }))];
+  for (const a of cfg.agents)
+    for (const o of a.owns) {
+      const hit = reserved.find((r) => r.folder_id === o.folder_id && pathsOverlap(o.path, r.path));
+      if (hit) out.push({ where: "ownership", message: `${a.name} cannot own ${o.path}: it overlaps the protected path ${hit.path}` });
     }
   if (cfg.call_policy.mode === "independent" && cfg.call_policy.allowed_edges.length)
     out.push({ where: "call policy", message: "independent mode ignores call edges" });

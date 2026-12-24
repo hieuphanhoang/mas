@@ -20,7 +20,12 @@ build-backend = "build_backend"
 backend-path = ["."]
 
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { file = "build_backend.py" }, { file = "src/**/*.py" }]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "build_backend.py" },
+    { file = "src/**/*.py" },
+    { file = "src/mas_backend/_bundled/**/*" },
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

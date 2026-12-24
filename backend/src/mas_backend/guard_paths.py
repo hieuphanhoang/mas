@@ -1,7 +1,10 @@
 """Exact launch paths for harness workflow permissions, not OS isolation."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import sysconfig
+import tempfile
 
 
 def posix_drive(path):
@@ -128,3 +131,37 @@ def claude_python(owned_paths, cwd=None):
                 for unsafe in ("..", "\t", "\r", "\n"):
                     deny.add(f"{tool}({command} *{unsafe}*)")
     return sorted(allow), sorted(deny)
+
+
+def claude_member_rules(owned_paths, handoff_paths, cwd=None):
+    """Build deterministic Claude Code allow/deny permission rules for a member."""
+    python_allow, python_deny = claude_python(owned_paths, cwd)
+    shell_allow = [
+        f"{tool}({command}:*)"
+        for tool in ("Bash", "PowerShell")
+        for command in [*mas_commands(), *handoff_commands(handoff_paths)]
+    ]
+    allow = [*shell_allow, *claude_edits(owned_paths, cwd), *python_allow]
+    return allow, python_deny
+
+
+def write_claude_settings(allow, deny, cwd=None):
+    """Write Claude permission rules to a MAS-owned JSON settings file.
+
+    Keeps launch argv and PowerShell -EncodedCommand well below Windows'
+    32,767-character command-line limit even with many owned directories.
+    """
+    payload = {"permissions": {"allow": list(allow), "deny": list(deny)}}
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    base = (Path(cwd).resolve() / ".agents/mas/claude-settings") if cwd is not None else (Path(tempfile.gettempdir()) / "mas-claude-settings")
+    base.mkdir(parents=True, exist_ok=True)
+    target = base / f"{digest}.json"
+    if not target.is_file() or target.read_bytes() != data:
+        tmp = base / f"{digest}.{os.getpid()}.tmp"
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return target
