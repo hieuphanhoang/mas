@@ -82,12 +82,16 @@ def partitions(paths, directories):
             break
 
 
-def inspect_folder(raw, capabilities, validator):
-    root = local_directory(raw)
+def project_defaults(root):
     name = root.name.strip()[:120] or "Project"
     project_id = re.sub("[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "project"
     project = dict(id=project_id, name=name, root=root.as_posix(), timezone="UTC", archived=False)
-    folders = [dict(id="root", path=project["root"])]
+    return project, [dict(id="root", path=project["root"])]
+
+
+def inspect_folder(raw, capabilities, validator):
+    root = local_directory(raw)
+    project, folders = project_defaults(root)
     state = resolve(dict(folders=folders), ref(".handoff"))
     warnings = legacy_warnings(root)
     try:
@@ -118,7 +122,7 @@ def inspect_folder(raw, capabilities, validator):
         warnings.append(CODEX_NOTE)
     if harnesses == ["relay"]:
         warnings.append("No executable harness is available. These drafts require manual relay.")
-    result = dict(root=project["root"], suggested_id=project_id, suggested_name=name,
+    result = dict(root=project["root"], suggested_id=project["id"], suggested_name=project["name"],
                   top_level_entries=[p.name for p in entries], has_handoff=state.is_dir(),
                   warnings=warnings, presets=[])
     if state.is_dir():

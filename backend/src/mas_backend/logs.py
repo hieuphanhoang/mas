@@ -1,6 +1,9 @@
 """Read-only handoff projection. The local CLI is never imported or executed."""
 import copy
+import os
+from pathlib import Path
 import re
+import stat
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -9,6 +12,7 @@ from .config import resolve
 from .scaffold import read_file
 
 THREAD_ID = r"(?:AGENT|ASK)-[0-9]{3,}"
+ASK_FILE = re.compile(r"(ASK-[0-9]{3,})(?:-.*)?\.md", re.DOTALL)
 LIVE = {"open", "answered", "blocked"}
 STATUSES = LIVE | {"closed", "withdrawn", "superseded"}
 TYPES = {"STATUS", "QUESTION", "REQUEST", "ANSWER", "DECISION", "BLOCKER", "ACK"}
@@ -97,9 +101,54 @@ def table_rows(text):
             yield cells
 
 
+def scan_asks(records, previous):
+    """Snapshot only metadata off-loop. Keep the last good sample during a log outage."""
+    snapshot = {}
+    for record in records:
+        config = record["config"]
+        folders = {f["id"]: Path(f["path"]) for f in config["folders"]}
+        for log in config["logs"]:
+            key = config["project"]["id"], log["id"]
+            directory = folders[log["folder_id"]] / log["relative_path"] / "threads"
+            files = {}
+            try:
+                # Registered roots were canonical at save time. Reject links introduced
+                # later without re-reading mount tables or opening any thread.
+                for part in (*reversed(directory.parents), directory):
+                    info = part.stat(follow_symlinks=False)
+                    if (not stat.S_ISDIR(info.st_mode) or
+                            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        raise OSError("Unsafe thread directory")
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if not ASK_FILE.fullmatch(entry.name):
+                            continue
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISREG(info.st_mode):
+                            files[entry.name] = (info.st_mtime_ns, info.st_size)
+            except FileNotFoundError:
+                files = {}
+            except OSError:
+                files = previous.get(key, {})
+            snapshot[key] = files
+    return snapshot
+
+
 class Logs:
     def __init__(self, store):
         self.store = store
+        self.ask_writes = {}
+
+    def note_ask_write(self, project_id, log_id, path):
+        """The service already emitted an invalidation for this version."""
+        try:
+            info = path.stat(follow_symlinks=False)
+        except OSError:
+            return
+        self.ask_writes[project_id, log_id, path.name] = (info.st_mtime_ns, info.st_size)
 
     def config(self, record, log_id):
         log = next((l for l in record["config"]["logs"] if l["id"] == log_id), None)

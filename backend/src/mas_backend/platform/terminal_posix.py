@@ -1,11 +1,13 @@
 """Private tmux servers. Only tmux's pane metadata reaches MAS."""
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 
 from .base import LivenessState, TerminalBackend, UncertainLaunch
@@ -20,6 +22,51 @@ class Pane:
     session_id: str
     pane_id: str
     pane_pid: int
+    gui_attached: bool = False
+
+
+def viewer_commands(attach):
+    if "SSH_CONNECTION" in os.environ:
+        return
+    if sys.platform == "darwin":
+        # AppleScript takes the quoted command as data, never as source.
+        if any((base / "iTerm.app").is_dir() for base in (Path("/Applications"), Path.home() / "Applications")):
+            script = '''on run argv
+                tell application id "com.googlecode.iterm2"
+                    activate
+                    set newWindow to (create window with default profile)
+                    tell current session of newWindow to write text (item 1 of argv)
+                end tell
+            end run'''
+        else:
+            script = '''on run argv
+                tell application "Terminal"
+                    activate
+                    do script (item 1 of argv)
+                end tell
+            end run'''
+        yield ["osascript", "-e", script, shlex.join(attach)]
+    elif sys.platform == "linux" and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        candidates = (os.getenv("TERMINAL"), "x-terminal-emulator", "kitty",
+                      "wezterm", "alacritty", "gnome-terminal")
+        for name in dict.fromkeys(candidates):
+            if name and (exe := shutil.which(name)):
+                flags = {"kitty": [], "wezterm": ["start", "--"], "gnome-terminal": ["--"]}
+                yield [exe, *flags.get(Path(name).name, ["-e"]), *attach]
+
+
+def launch_viewer(attach):
+    # The viewer only needs the desktop and socket, never the pane's adapter credentials.
+    keys = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    for argv in viewer_commands(attach):
+        try:
+            return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+        except OSError:
+            continue
+    return None
 
 
 def tmux(socket, *args, **options):
@@ -68,6 +115,7 @@ class Posix(TerminalBackend):
         super().__init__(store)
         self.states: dict[Pane, LivenessState] = {}
         self.restarted = {}
+        self.viewers = set()
 
     def spawn(self, args, env, cwd):
         # mkdtemp is 0700. A short base also fits macOS sockaddr_un.
@@ -87,12 +135,23 @@ class Posix(TerminalBackend):
         if not row:
             raise UncertainLaunch()
         session, ident, pid, _ = row.groups()
-        pane = Pane(socket, session, ident, int(pid))
-        attach = shlex.join(["tmux", "-S", socket, "attach", "-t", session])
-        return pane, {"pane": asdict(pane)}, dict(command=command, terminal_kind="tmux_session",
-                                                 attach_command=attach)
+        pane = dict(socket=socket, session_id=session, pane_id=ident, pane_pid=int(pid))
+        attach = ["tmux", "-S", socket, "attach", "-t", session]
+        try:
+            viewer = launch_viewer(attach)
+        except Exception:
+            # The private session is already live. Never lose its reservation.
+            viewer = None
+        if viewer is not None:
+            self.viewers.add(viewer)
+        handle = Pane(**pane, gui_attached=viewer is not None)
+        return handle, {"pane": pane}, dict(command=command, terminal_kind="tmux_session",
+            attach_command=shlex.join(attach), gui_attached=handle.gui_attached)
 
     async def refresh(self, key=None):
+        for viewer in list(self.viewers):
+            if viewer.poll() is not None:
+                self.viewers.discard(viewer)
         # Probe restarted panes only on explicit requests, never adopt them.
         if key is not None and key not in self.processes:
             saved = self.store.get("resume_window", key)

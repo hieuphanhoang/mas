@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, get, idempotencyKey } from "../api/client";
-import { useAgentAction, useApplyProject, useCapabilities, useCreateProject, useInspectFolder, usePreviewProject } from "../api/queries";
-import type { AgentConfig, Capabilities, ExistingRoster, FolderInspection, FolderPreset, Preview, ProjectConfig, ProjectRecord } from "../api/types";
+import { useAgentAction, useApplyProject, useCapabilities, useCreateProject, useInspectFolder, usePreviewProject, useSuggestRoster } from "../api/queries";
+import type { AgentConfig, Capabilities, ExistingRoster, FolderInspection, FolderPreset, Preview, ProjectConfig, ProjectRecord, RosterSuggestion, SuggestRosterRequest } from "../api/types";
 import { CodexNetworkGuard } from "../components/CodexNetworkGuard";
 import { PreviewView } from "../components/PreviewView";
 import { ErrorNote, Pill, Sep } from "../components/ui";
@@ -12,12 +12,16 @@ import { DeliveryState } from "./AgentsPage";
 
 const localTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
-/** Folder -> preset -> optional first task -> launch. Presets are deterministic: no model is asked. */
+/** Folder -> preset -> optional first task -> launch. Presets are deterministic; a model is asked only
+ *  through the consent-gated SuggestPanel. */
 export function QuickTaskPage() {
   const [launch, setLaunch] = useState<Launch | null>(loadLaunch);
   const current = useRef(launch);
   const [inspection, setInspection] = useState<FolderInspection | null>(null);
+  const [suggestion, setSuggestion] = useState<RosterSuggestion | null>(null);
   const [presetId, setPresetId] = useState<string | null>(null);
+  /** Counts preset choices, so the team form starts over even when the same preset id is chosen again. */
+  const [pick, setPick] = useState(0);
   const [draft, setDraft] = useState<ProjectConfig | null>(launch?.config ?? null);
   const [task, setTask] = useState(launch?.task ?? "");
   const create = useCreateProject();
@@ -35,7 +39,8 @@ export function QuickTaskPage() {
       if (outcome(e) !== "unanswered") update({ registerKey: idempotencyKey() });
     }
   };
-  const restart = () => { put(null); create.reset(); setInspection(null); setPresetId(null); setDraft(null); setTask(""); };
+  const forgetFolder = () => { setInspection(null); setSuggestion(null); setPresetId(null); setDraft(null); };
+  const restart = () => { put(null); create.reset(); forgetFolder(); setTask(""); };
 
   if (launch) {
     return (
@@ -67,12 +72,14 @@ export function QuickTaskPage() {
   }
 
   const choose = (p: FolderPreset, from: FolderInspection) => {
-    const keep = draft?.project;
     setPresetId(p.id);
-    setDraft(draftFromPreset(p, keep
-      ? { id: keep.id, name: keep.name, timezone: keep.timezone }
+    setPick((n) => n + 1);
+    // From the current draft: a suggestion arrives long after the click that asked for it.
+    setDraft((d) => draftFromPreset(p, d
+      ? { id: d.project.id, name: d.project.name, timezone: d.project.timezone }
       : { id: from.suggested_id, name: from.suggested_name, timezone: localTimezone() }));
   };
+  const presets = [...(inspection?.presets ?? []), ...(suggestion ? [suggestion.preset] : [])];
   const start = () => { if (draft) { create.reset(); put(newLaunch(normalize(draft), task)); void register(); } };
 
   return (
@@ -81,32 +88,37 @@ export function QuickTaskPage() {
         <h1 className="h1">Quick Task</h1>
         <Link className="btn" to="/projects">Cancel</Link>
       </div>
-      <p className="muted">Pick a folder and a team preset, then launch. Presets come from the folder's layout; no model is called until you send a task.</p>
+      <p className="muted">Pick a folder and a team preset, then launch. Presets come from the folder's layout; no model is called unless you ask for a suggestion or send a task.</p>
 
       <h2 className="h2">1. Folder</h2>
-      <InspectForm initialRoot={draft?.project.root ?? ""} onReset={() => { setInspection(null); setPresetId(null); setDraft(null); }} onResult={setInspection} />
+      <InspectForm initialRoot={draft?.project.root ?? ""} onReset={forgetFolder} onResult={setInspection} />
       {inspection && <InspectionView i={inspection} />}
 
       {(inspection || draft) && (
         <>
           <h2 className="h2">2. Team</h2>
-          {inspection && (inspection.presets.length === 0
+          {inspection && (presets.length === 0
             ? <div className="note note--warn">No preset fits this folder. <Link to="/projects/new">Register the project</Link> and configure it by hand.</div>
             : (
               <div className="presets" role="group" aria-label="Presets">
-                {inspection.presets.map((p) => (
+                {presets.map((p) => (
                   <button key={p.id} type="button" className={`preset ${presetId === p.id ? "preset--on" : ""}`} aria-pressed={presetId === p.id} onClick={() => choose(p, inspection)}>
                     <strong>{p.label}</strong>
-                    <span className="muted small">{p.description}</span>
+                    <span className="muted small">{p.description === suggestion?.rationale ? "Drafted for your task. The rationale is below." : p.description}</span>
                     <span className="badges">{p.config.agents.map((a) => <span key={a.id} className="badge">{a.name}: {a.harness}</span>)}</span>
                   </button>
                 ))}
               </div>
             ))}
+          {inspection && (
+            <SuggestPanel root={inspection.root} task={task} setTask={setTask}
+              onResult={(s) => { setSuggestion(s); choose(s.preset, inspection); }} />
+          )}
+          {suggestion && <SuggestionView s={suggestion} />}
         </>
       )}
       {draft && (
-        <Configure key={presetId ?? "resumed"} draft={draft} setDraft={setDraft} entries={inspection?.top_level_entries ?? []}
+        <Configure key={pick} draft={draft} setDraft={setDraft} entries={inspection?.top_level_entries ?? []}
           warnings={inspection?.presets.find((p) => p.id === presetId)?.warnings ?? []} task={task} setTask={setTask} onStart={start} />
       )}
     </section>
@@ -178,6 +190,85 @@ function RosterBanner({ r }: { r: ExistingRoster }) {
           </div>
         </details>
       )}
+    </div>
+  );
+}
+
+// ---- stage 2, optional: ask a model for the team ---------------------------------------------
+
+const MAX_SUGGEST_TASK = 4000; // contract: SuggestRosterRequest.task
+
+/** Sends nothing until the Owner has seen what leaves this computer and ticked the box. */
+function SuggestPanel({ root, task, setTask, onResult }: { root: string; task: string; setTask: (t: string) => void; onResult: (s: RosterSuggestion) => void }) {
+  const suggest = useSuggestRoster();
+  const [model, setModel] = useState("");
+  const [consent, setConsent] = useState(false);
+  /** The request without a verdict yet: repeating exactly this one keeps its key, so it costs no second turn. */
+  const attempt = useRef<{ sent: string; key: string } | null>(null);
+  const text = task.trim();
+  const override = model.trim();
+  const tooLong = text.length > MAX_SUGGEST_TASK;
+  const ask = () => {
+    const body: SuggestRosterRequest = { root, task: text, consent, harness: "claude", ...(override ? { model: override } : {}) };
+    const sent = JSON.stringify(body);
+    if (attempt.current?.sent !== sent) attempt.current = { sent, key: idempotencyKey() };
+    // These callbacks are dropped when the folder changes or the launch starts, so a late answer changes nothing.
+    suggest.mutate({ body, key: attempt.current.key }, {
+      onSuccess: (s) => { attempt.current = null; setConsent(false); onResult(s); }, // consent covers one turn
+      onError: (e) => { if (outcome(e) !== "unanswered") attempt.current = null; },
+    });
+  };
+  return (
+    <details className="panel suggest">
+      <summary><strong>Suggest with AI (1 turn)</strong> <span className="muted small">Optional. Drafts a team for your task; you review it before anything is registered.</span></summary>
+      <div className="form">
+        <label className="field"><span>Task description</span>
+          <textarea name="suggest-task" rows={3} value={task} disabled={suggest.isPending} onChange={(e) => setTask(e.target.value)} placeholder="What should the team do?" />
+        </label>
+        <div className="muted small">This is the same text as the first task in step 3. Clear it there if the team should not get it.</div>
+        {tooLong && <div className="note note--bad small">A suggestion takes at most {MAX_SUGGEST_TASK} characters; this task has {text.length}.</div>}
+        <label className="field"><span>Suggestion model (optional)</span>
+          <input name="suggest-model" value={model} disabled={suggest.isPending} onChange={(e) => setModel(e.target.value)} placeholder="Leave empty for the MAS default" />
+        </label>
+        <div className="note note--warn small" role="group" aria-label="What is sent">
+          <div>One turn through <strong>Claude Code</strong> (<code>claude</code>), model <strong>{override || "MAS default for claude"}</strong>. It uses your quota.</div>
+          <ul>
+            <li><strong>Sent:</strong> the task description and up to 200 relative paths from <code>{root}</code>, at most two levels deep. File and folder names can be sensitive too.</li>
+            <li><strong>Not sent:</strong> no file contents from this folder, and not its absolute path.</li>
+            <li><strong>Left out of the list:</strong> <code>.git</code>, <code>.handoff</code>, <code>.agents</code>, <code>node_modules</code>, <code>.venv</code>, <code>__pycache__</code>, <code>dist</code>, <code>build</code>, links, and names with special characters.</li>
+            <li>Built-in tools and MCP servers are disabled. Claude Code may add its own context, such as your global <code>CLAUDE.md</code>.</li>
+          </ul>
+          <label className="check">
+            <input type="checkbox" name="suggest-consent" checked={consent} disabled={suggest.isPending} onChange={(e) => setConsent(e.target.checked)} />
+            <span>I agree to send this data to Claude for one suggestion</span>
+          </label>
+        </div>
+        <ErrorNote error={suggest.error} />
+        {suggest.error instanceof ApiError && suggest.error.code === "adapter_disabled" && (
+          <div className="muted small">Start MAS with <code>--real-adapters</code> to use suggestions. The presets work without it.</div>
+        )}
+        <div className="row">
+          <button type="button" className="btn btn--primary" disabled={!consent || !text || tooLong || suggest.isPending} onClick={ask}>{suggest.isPending ? "Asking..." : "Suggest with AI"}</button>
+          <span className="muted small">{suggest.isPending ? "This can take up to 30 seconds. The suggestion will replace the team below." : "Nothing is sent until you click."}</span>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+/** Where the suggested preset came from and what was sent for it. Its warnings show here, not in the team form. */
+function SuggestionView({ s }: { s: RosterSuggestion }) {
+  const warnings = [...new Set([...s.warnings, ...s.preset.warnings])];
+  const n = s.sent_paths.length;
+  return (
+    <div className="note small suggest" role="group" aria-label="AI suggestion">
+      <div><strong>{s.preset.label}</strong> by <code>{s.provider}</code><Sep />model <code>{s.model}</code></div>
+      <div><strong>Rationale:</strong> {s.rationale}</div>
+      {warnings.length > 0 && <ul aria-label="Suggestion warnings">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+      <details>
+        <summary>{n} relative {n === 1 ? "path" : "paths"} {s.provider === "fake" ? "used locally" : "sent"}</summary>
+        <ul className="suggest__paths" aria-label="Paths">{s.sent_paths.map((p) => <li key={p}><code>{p}</code></li>)}</ul>
+      </details>
     </div>
   );
 }

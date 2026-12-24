@@ -12,14 +12,15 @@ import re
 
 from .common import Problem, digest, stamp, token, utcnow
 from .config import resolve
-from .logs import LIVE
+from .logs import ASK_FILE, LIVE, scan_asks
 from .scaffold import read_file
 from .adapters import Adapter, Outcome
 from .platform.base import ProcessInspector, TerminalBackend, UncertainLaunch
-from .platform.inspector import ExternalSessions, LIVE
+from .platform.inspector import ExternalSessions, LIVE as LIVE_SESSION
 from . import resume_window
 
 TERMINAL = {"completed", "failed", "cancelled"}
+ASK_SCAN_INTERVAL = 2.0
 
 
 def session_label(record, agent):
@@ -54,7 +55,7 @@ class Runtime:
         self.windows: TerminalBackend = resume_window.backend(store)
         self.tasks = {}
         self.pump_task = None
-        self.inventory_task = self.terminal_task = None
+        self.inventory_task = self.terminal_task = self.inbox_task = None
         self.closing = False
         for delivery in store.documents("delivery"):
             if delivery["state"] in ("dispatching", "running"):
@@ -685,7 +686,7 @@ class Runtime:
         key = f"{project_id}:{agent_id}"
         if status["session_id"] and not self.fake:
             held = self.session_hold(self.store.project(project_id), agent, status)
-            if held == LIVE:
+            if held == LIVE_SESSION:
                 raise Problem(409, "agent_busy", held)
         now = stamp()
         self.windows.reconcile_stopped(project_id, agent_id, now)
@@ -737,19 +738,43 @@ class Runtime:
 
     async def start(self):
         self.closing = False
+        baseline = await asyncio.to_thread(scan_asks, self.store.projects(), {})
+        self.inbox_task = asyncio.create_task(self.monitor_inbox(baseline))
         self.pump_task = asyncio.create_task(self.pump())
         self.inventory_task = asyncio.create_task(self.inventory()) if self.adapters else None
         self.terminal_task = asyncio.create_task(self.monitor_terminals()) if self.adapters else None
 
     async def close(self):
         self.closing = True
-        monitors = [t for t in (self.pump_task, self.inventory_task, self.terminal_task) if t]
+        monitors = [t for t in (self.pump_task, self.inventory_task, self.terminal_task, self.inbox_task) if t]
         for task in monitors:
             task.cancel()
         await asyncio.gather(*monitors, return_exceptions=True)
         for task in list(self.tasks.values()):
             task.cancel()
         await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+    async def monitor_inbox(self, previous):
+        while not self.closing:
+            await asyncio.sleep(ASK_SCAN_INTERVAL)
+            # Only the event loop touches SQLite. A service append during this
+            # scan supersedes the worker's sample and is reconciled next time.
+            writes = self.logs.ask_writes
+            self.logs.ask_writes = {}
+            current = await asyncio.to_thread(scan_asks, self.store.projects(), previous)
+            with self.store.db:
+                for key, files in current.items():
+                    project_id, log_id = key
+                    before = previous.get(key, {})
+                    for name, version in files.items():
+                        identity = project_id, log_id, name
+                        if identity in self.logs.ask_writes or version == writes.get(identity, before.get(name)):
+                            continue
+                        thread_id = ASK_FILE.fullmatch(name).group(1)
+                        ref = dict(project_id=project_id, log_id=log_id, thread_id=thread_id)
+                        self.store.emit(project_id, "inbox.changed", f"{log_id}/{thread_id}"[:200],
+                                        dict(thread_ref=ref))
+            previous = current
 
     async def monitor_terminals(self):
         while not self.closing:

@@ -67,6 +67,21 @@ test("a tmux receipt shows its attach command, copies it and explains detaching"
   expect(panel.queryByText(/PowerShell|window/)).toBeNull();
 });
 
+test.each([
+  [true, "Opened in a local terminal window; attach command kept below.", /No local terminal window/],
+  [false, "No local terminal window was opened; attach manually with the command below.", /Opened in a local terminal window/],
+])("a tmux receipt with gui_attached %s says so and keeps the attach command", async (gui_attached, shown, hidden) => {
+  const panel = await openAgent(() => linux, "/work/p", { terminal_kind: "tmux_session", attach_command: ATTACH, gui_attached });
+  fireEvent.click(await panel.findByRole("button", { name: "Open in terminal" }));
+  const note = within(await panel.findByRole("group", { name: "tmux session" }));
+  expect(note.getByText(shown)).toBeInTheDocument();
+  expect(note.queryByText(hidden)).toBeNull();
+  expect(note.getByText(ATTACH)).toBeInTheDocument();
+  fireEvent.click(note.getByRole("button", { name: "Copy attach command" }));
+  expect(await note.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  expect(writeText.mock.calls).toEqual([[ATTACH]]);
+});
+
 describe("the attach command of an open terminal", () => {
   const before = { revision: "r1", reason: null };
   const opened = { revision: "r2", reason: "Owner terminal open" };

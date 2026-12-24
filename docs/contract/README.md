@@ -6,6 +6,27 @@ returns `X-MAS-Instance-Match: true` only for an exact match with its configured
 token. An absent, incorrect or unconfigured token leaves the header absent.
 The health body and status stay the same. This probe grants no API access.
 
+Revision 0.7.0 (AGENT-016) adds Owner-only `POST /api/v1/projects/suggest-roster`.
+Send the session cookie, CSRF token and Idempotency-Key with `root`, `task`
+(1-4000 characters) and explicit boolean `consent`. False returns 422
+`consent_required` before inspection. The optional harness defaults to
+`claude` and accepts only that value. The model is optional. With neither
+adapter mode enabled the service returns 503 `adapter_disabled`.
+
+Real mode sends the task and up to 200 relative names at most two levels
+deep to Claude with tools and MCP disabled. The service excludes file contents
+and the absolute root from the prompt. Names and task text can be sensitive.
+Fake mode simulates this locally. Review `sent_paths`, `rationale`, `warnings`
+and the validated `FolderPreset` (id `ai`) before registering a project.
+Inspection still returns the existing solo, duo and fullstack presets.
+Suggestions protect .git and .agents, exclude root ownership and keep Codex
+on default permissions. Use a new key for a new suggestion.
+
+On POSIX, optional `gui_attached` reports whether the service launched a
+local viewer. Use `attach_command` if no window appears. External ASK thread
+creation and edits invalidate the inbox through the existing `inbox.changed`
+event after a startup baseline. Refetch the inbox when the event arrives.
+
 Revision 0.6.0 (AGENT-013) adds required `host_platform` and `default_shell`
 to capabilities and required nullable `branch` to VCS status. Detached HEAD
 has no branch. Outside a Git worktree, status returns null branch and HEAD

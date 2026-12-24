@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MAS slice-1 API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     One local machine, loopback
     only, no login screen. GET /session bootstraps an HttpOnly SameSite=Strict
@@ -178,6 +178,29 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FolderInspection'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/suggest-roster:
+    post:
+      operationId: suggestRoster
+      security: [{LocalSession: [], CsrfToken: []}]
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      description: |
+        Owner-only draft. False consent returns 422 consent_required before folder
+        access. With neither adapter mode enabled, returns 503 adapter_disabled.
+        Real mode sends the task and at most 200 relative paths (depth <= 2)
+        to Claude with tools and MCP disabled. No file contents or absolute root
+        are included. Fake mode simulates the request locally.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SuggestRosterRequest'}
+      responses:
+        '200':
+          description: Validated proposal for Owner review. No project is registered.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RosterSuggestion'}
         default: {$ref: '#/components/responses/Error'}
   /projects/{project_id}:
     parameters: [{$ref: '#/components/parameters/ProjectId'}]
@@ -514,8 +537,10 @@ paths:
         unsupported_capability; active/uncertain/external writer -> 409 agent_busy.
         A reservation is committed before launch and holds managed deliveries
         queued while the terminal process lives, including harness startup.
+        On a local POSIX desktop MAS also tries to launch a viewer. Viewer failure
+        still returns 202 with gui_attached false and a manual attach_command.
         Detaching from tmux keeps the reservation until the original pane exits.
-        Closing the terminal releases it. A launch failure releases it and returns
+        A Windows window or tmux session launch failure releases it and returns
         503 terminal_unavailable. An ambiguous launch returns 409 uncertain
         and leaves the queue paused. Stop never kills the Owner's terminal.
         Service restart leaves outstanding reservations unknown/paused for manual
@@ -882,6 +907,41 @@ components:
   schemas:
     Id: {$ref: 'project.schema.json#/$defs/Id'}
     ProjectConfig: {$ref: 'project.schema.json'}
+    SuggestRosterRequest:
+      type: object
+      additionalProperties: false
+      required: [root, task, consent]
+      properties:
+        root: {$ref: './project.schema.json#/$defs/LocalRoot'}
+        task: {type: string, minLength: 1, maxLength: 4000}
+        consent: {type: boolean}
+        harness: {type: string, enum: [claude], default: claude}
+        model: {type: string}
+    RosterSuggestion:
+      type: object
+      additionalProperties: false
+      required: [provider, model, sent_paths, preset, rationale, warnings]
+      properties:
+        provider: {type: string}
+        model: {type: string}
+        sent_paths:
+          type: array
+          maxItems: 200
+          description: Relative paths included in the prompt or local simulation. No file contents.
+          items: {type: string}
+        preset: {$ref: '#/components/schemas/FolderPreset'}
+        rationale: {type: string}
+        warnings: {type: array, items: {type: string}}
+    FolderPreset:
+      type: object
+      additionalProperties: false
+      required: [id, label, description, config, warnings]
+      properties:
+        id: {type: string, enum: [solo, duo, fullstack, ai]}
+        label: {type: string}
+        description: {type: string}
+        config: {$ref: '#/components/schemas/ProjectConfig'}
+        warnings: {type: array, items: {type: string}}
     FolderInspection:
       type: object
       additionalProperties: false
@@ -903,16 +963,7 @@ components:
             members: {type: array, items: {type: object, additionalProperties: {type: string}}}
         presets:
           type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [id, label, description, config, warnings]
-            properties:
-              id: {type: string, enum: [solo, duo, fullstack]}
-              label: {type: string}
-              description: {type: string}
-              config: {$ref: '#/components/schemas/ProjectConfig'}
-              warnings: {type: array, items: {type: string}}
+          items: {$ref: '#/components/schemas/FolderPreset'}
     ProjectEvent: {$ref: 'events.schema.json'}
     Timestamp: {$ref: 'events.schema.json#/$defs/Timestamp'}
     Revision: {$ref: 'events.schema.json#/$defs/Revision'}
@@ -937,6 +988,9 @@ components:
           description: PowerShell script or shell-quoted POSIX harness command. Credentials are inherited privately.
         working_folder: {type: string}
         terminal_kind: {type: string, enum: [window, tmux_session]}
+        gui_attached:
+          type: boolean
+          description: A local GUI viewer was launched for tmux. Launch does not confirm attachment. Use attach_command if needed.
         attach_command:
           type: [string, 'null']
           description: Run locally to attach to an existing tmux session. Null for a Windows window. Older receipts may omit both terminal fields.

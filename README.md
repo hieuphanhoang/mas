@@ -141,7 +141,8 @@ one live copy.
 ## 4. Quick Task: set up a team in one page
 
 **Projects** -> **+ Quick Task** (`/projects/quick`) is the fastest way to start. Presets come from
-the folder's layout by fixed rules; no model is asked.
+the folder's layout by fixed rules; no model is asked unless you request a
+[suggestion](#ask-ai-for-a-team-optional).
 
 1. **Folder** - enter the root folder (`D:/projects/app` or `/home/me/app`) and click **Inspect
    folder**. MAS reads the top level only and writes nothing.
@@ -166,6 +167,29 @@ continues where it stopped and never repeats a step that already happened. Once 
 and no task is left to send, it starts fresh.
 
 Network folders and paths that go through symbolic links or junctions are refused.
+
+### Ask AI for a team (optional)
+
+After the folder is inspected, **Suggest with AI (1 turn)** drafts a team for your task. Describe the
+task, read what will be sent, tick the consent box and click **Suggest with AI**. Each suggestion needs
+its own consent and uses one Claude Code turn of your quota.
+
+| | |
+|---|---|
+| Sent to Claude | The task description and up to 200 relative paths, at most two levels deep. Names can be sensitive too. |
+| Not sent | File contents from the folder, or its absolute path. |
+| Left out of the list | `.git`, `.handoff`, `.agents`, `node_modules`, `.venv`, `__pycache__`, `dist`, `build`, links, and names with special characters. |
+| Turned off | Claude Code's built-in tools and all MCP servers. |
+
+Claude Code may add its own context to the turn, such as your global `CLAUDE.md`.
+
+The result appears as one more preset, already selected, with its model, its rationale, its warnings
+and the exact list of paths. It is only a draft: edit it like any other preset. Codex agents still
+start without network access, and nothing is registered or written until you launch.
+
+Suggestions need `--real-adapters`. With `--fake-adapter` the answer is simulated on this computer and
+nothing is sent. The page uses `POST /api/v1/projects/suggest-roster`, which refuses any request
+without `consent: true`.
 
 ### What Apply writes
 
@@ -336,6 +360,11 @@ open, the lane says "Owner terminal open" and calls to that agent wait.
 | Windows | A new PowerShell window. | Close the window. |
 | macOS, Linux | A tmux session on a private socket, one per agent and separate from your own tmux. The panel shows the `tmux -S ... attach` command to join it. | Exit the agent's tool inside tmux. Detaching (Ctrl+B, then D) keeps the session open. |
 
+On a macOS or Linux desktop, MAS also tries to open a terminal window that joins the tmux session
+(iTerm2 or Terminal on macOS; `$TERMINAL` or a common terminal on Linux). The panel says whether it
+launched one (`gui_attached` in the API). Over SSH or without a desktop no window opens: run the attach
+command yourself. It is always shown, also in case the window does not appear.
+
 The attach command stays in the agent's panel, in the browser tab that opened the terminal, until the
 terminal closes. Reloading the page or looking at another agent does not lose it. Copy it before you
 close that tab.
@@ -362,6 +391,11 @@ Open **Inbox**:
 3. Write your answer. Short answers are fine; "ok" is a decision. Your words are written into the
    thread exactly as typed, as `[Owner, ...]`.
 4. Optionally choose an agent under **Then wake** (usually the one that asked) and **Send answer**.
+
+MAS checks every project's log for new or edited `ASK-*.md` files about every 2 seconds, also files
+written outside MAS, and sends an `inbox.changed` event on that project's event stream. The **Agents**
+page listens to the stream of the project it shows, so there the count in the top bar follows within
+seconds. The other pages, the Inbox included, refresh every 30 seconds.
 
 If a log cannot be read (missing, unreadable or out of date), the inbox lists it under a warning.
 An empty inbox means nothing is waiting only when there is no such warning; otherwise questions in
@@ -405,6 +439,7 @@ written, so it cannot stop a later edit. An answer without a snapshot is never c
 | Apply fails with `apply_failed` | The details name the file and the system error. Fix that cause (for example access denied, disk full, or on Windows a path over 260 characters, then a shorter project folder), and apply the same preview again: MAS finishes the partial apply. |
 | An answer is refused with `snapshot_changed` | The files you reviewed changed. **Refresh diff**, review again, and send. |
 | An action fails with `unsupported_capability` | Read the message. Usual causes: the tool is not installed or failed its check (see **Harnesses**), MAS was started without `--real-adapters`/`--fake-adapter`, tmux is missing on macOS or Linux, the permission profile is not available for that tool, or the tool is planned (Gemini CLI). |
+| **Suggest with AI** fails with `adapter_disabled` | MAS was started without `--real-adapters`. Restart it with that flag, or use a preset. |
 | The Codex `member` agent cannot call others | Check the Harnesses page: the profile must show "network on". |
 | "Another MAS service owns this state directory" | MAS already runs on that folder. Use `mas web` to open it, or give another `--state-dir` and `--port`. |
 | "... was already migrated to ..." | That state folder was moved with `mas state-import`. Start MAS with the folder named in the message. |
@@ -427,6 +462,8 @@ written, so it cannot stop a later edit. An answer without a snapshot is never c
 - One computer only in this version. A Gemini CLI adapter (Gemini models already work through
   opencode), scheduled rituals (for example a weekly review) and cross-folder write leases are
   planned.
+- MAS runs in your browser. A desktop app (Tauri v2) is deferred until the Rust toolchain
+  (`rustc`/`cargo`) is installed on the development machine.
 
 ---
 

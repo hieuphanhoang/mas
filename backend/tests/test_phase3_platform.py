@@ -203,6 +203,7 @@ def test_tmux_timeout_preserves_uncertain_writer(real_runtime, monkeypatch, tmux
 
 @pytest.fixture
 def tmux(monkeypatch, tmp_path):
+    monkeypatch.setenv("SSH_CONNECTION", "headless test")
     calls, panes = [], {}
     real_mkdtemp = terminal_posix.tempfile.mkdtemp
 
@@ -299,7 +300,8 @@ def test_reconciliation_uses_terminal_backend(real_runtime):
 
 
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("tmux"), reason="requires POSIX tmux")
-def test_native_detached_pane_exits(app, tmp_path):
+def test_native_detached_pane_exits(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("SSH_CONNECTION", "headless test")
     async def check():
         backend = Posix(app.state.store)
         await backend.open("p", "a", ["/bin/sleep", "1"], clean_environment(), tmp_path)

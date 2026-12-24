@@ -110,6 +110,8 @@ class Handoff:
                              status=metadata["status"]), correlation=journal_id)
         self.store.emit(project_id, "inbox.changed", f"{log_id}/{thread_id}", dict(thread_ref=reference), correlation=journal_id)
         self.store.db.commit()
+        if thread_id.startswith("ASK-"):
+            self.logs.note_ask_write(project_id, log_id, path)
         return dict(reply_id=journal_id, thread_ref=reference, revision=metadata["revision"], stamped_at=stamp(),
                     sync_state=journal["sync_state"], wake_state="not_requested", wake_delivery=None,
                     reason=None if journal["sync_state"] == "synced" else "Append committed; index sync failed.")

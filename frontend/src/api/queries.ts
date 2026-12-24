@@ -24,7 +24,9 @@ import type {
   ProjectRecord,
   ReplyReceipt,
   ReplyRequest,
+  RosterSuggestion,
   RunOutput,
+  SuggestRosterRequest,
   ThreadDocument,
   ThreadRef,
   VcsCommits,
@@ -183,6 +185,14 @@ export function useInspectFolder() {
   return useMutation({
     mutationFn: async (v: { root: string; key: string }) =>
       (await post<FolderInspection>("/projects/inspect-folder", { root: v.root } satisfies InspectFolderRequest, { idempotencyKey: v.key })).data,
+  });
+}
+
+/** One model turn that drafts a team; registers nothing. Repeating a key never starts a second turn. */
+export function useSuggestRoster() {
+  return useMutation({
+    mutationFn: async (v: { body: SuggestRosterRequest; key: string }) =>
+      (await post<RosterSuggestion>("/projects/suggest-roster", v.body, { idempotencyKey: v.key })).data,
   });
 }
 

@@ -115,6 +115,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/suggest-roster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Owner-only draft. False consent returns 422 consent_required before folder
+         *     access. With neither adapter mode enabled, returns 503 adapter_disabled.
+         *     Real mode sends the task and at most 200 relative paths (depth <= 2)
+         *     to Claude with tools and MCP disabled. No file contents or absolute root
+         *     are included. Fake mode simulates the request locally.
+         */
+        post: operations["suggestRoster"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -460,8 +483,10 @@ export interface paths {
          *     unsupported_capability; active/uncertain/external writer -> 409 agent_busy.
          *     A reservation is committed before launch and holds managed deliveries
          *     queued while the terminal process lives, including harness startup.
+         *     On a local POSIX desktop MAS also tries to launch a viewer. Viewer failure
+         *     still returns 202 with gui_attached false and a manual attach_command.
          *     Detaching from tmux keeps the reservation until the original pane exits.
-         *     Closing the terminal releases it. A launch failure releases it and returns
+         *     A Windows window or tmux session launch failure releases it and returns
          *     503 terminal_unavailable. An ambiguous launch returns 409 uncertain
          *     and leaves the queue paused. Stop never kills the Owner's terminal.
          *     Service restart leaves outstanding reservations unknown/paused for manual
@@ -738,6 +763,34 @@ export interface components {
     schemas: {
         Id: string;
         ProjectConfig: components["schemas"]["project.schema"];
+        SuggestRosterRequest: {
+            root: components["schemas"]["LocalRoot"];
+            task: string;
+            consent: boolean;
+            /**
+             * @default claude
+             * @enum {string}
+             */
+            harness: "claude";
+            model?: string;
+        };
+        RosterSuggestion: {
+            provider: string;
+            model: string;
+            /** @description Relative paths included in the prompt or local simulation. No file contents. */
+            sent_paths: string[];
+            preset: components["schemas"]["FolderPreset"];
+            rationale: string;
+            warnings: string[];
+        };
+        FolderPreset: {
+            /** @enum {string} */
+            id: "solo" | "duo" | "fullstack" | "ai";
+            label: string;
+            description: string;
+            config: components["schemas"]["project.schema"];
+            warnings: string[];
+        };
         FolderInspection: {
             root: components["schemas"]["LocalRoot"];
             suggested_id: components["schemas"]["Id"];
@@ -753,14 +806,7 @@ export interface components {
                     [key: string]: string;
                 }[];
             };
-            presets: {
-                /** @enum {string} */
-                id: "solo" | "duo" | "fullstack";
-                label: string;
-                description: string;
-                config: components["schemas"]["project.schema"];
-                warnings: string[];
-            }[];
+            presets: components["schemas"]["FolderPreset"][];
         };
         ProjectEvent: components["schemas"]["events.schema"];
         /**
@@ -838,6 +884,8 @@ export interface components {
             working_folder: string;
             /** @enum {string} */
             terminal_kind?: "window" | "tmux_session";
+            /** @description A local GUI viewer was launched for tmux. Launch does not confirm attachment. Use attach_command if needed. */
+            gui_attached?: boolean;
             /** @description Run locally to attach to an existing tmux session. Null for a Windows window. Older receipts may omit both terminal fields. */
             attach_command?: string | null;
         };
@@ -1904,6 +1952,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FolderInspection"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    suggestRoster: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestRosterRequest"];
+            };
+        };
+        responses: {
+            /** @description Validated proposal for Owner review. No project is registered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterSuggestion"];
                 };
             };
             default: components["responses"]["Error"];

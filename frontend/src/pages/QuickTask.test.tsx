@@ -301,6 +301,145 @@ test("a refused registration can be edited and retried with a new key", async ()
   expect(keyOf(calls(R.register)[1])).not.toBe(keyOf(calls(R.register)[0]));
 });
 
+describe("AI roster suggestion", () => {
+  const SUGGEST = "POST /api/v1/projects/suggest-roster";
+  const suggestion = (over: object = {}, agents = [agent("ada", "Ada", "claude", ["src"], "member"), agent("rex", "Rex", "codex", ["tests"], "member")]) => {
+    const rationale = "Ada builds, Rex checks.";
+    const warnings = ["Review the proposed roles."];
+    return {
+      provider: "claude", model: "claude-opus-5-5", sent_paths: ["src", "tests", "src/main.py"], rationale, warnings,
+      preset: { id: "ai", label: "Suggested team", description: rationale, warnings, config: config(agents) }, ...over,
+    };
+  };
+  const ask = () => screen.getByRole("button", { name: "Suggest with AI" });
+  const consent = () => screen.getByRole("checkbox", { name: /I agree to send this data/ });
+  async function openPanel(task = "Build the login page") {
+    await inspect();
+    fireEvent.click(screen.getByText("Suggest with AI (1 turn)"));
+    if (task) type("Task description", task);
+  }
+
+  test("stays off until a task is described and consent is given, and says what is sent", async () => {
+    const calls = open();
+    expect(screen.queryByText("Suggest with AI (1 turn)")).toBeNull(); // only after an inspection
+    await openPanel("");
+    const sent = screen.getByRole("group", { name: "What is sent" });
+    expect(sent).toHaveTextContent(/Claude Code \(claude\), model MAS default for claude/);
+    expect(sent).toHaveTextContent(/the task description and up to 200 relative paths from D:\/work\/app, at most two levels deep/);
+    expect(sent).toHaveTextContent(/no file contents/);
+    expect(sent).toHaveTextContent(/\.git, \.handoff, \.agents, node_modules, \.venv/);
+    expect(sent).toHaveTextContent(/Built-in tools and MCP servers are disabled/);
+    type("Suggestion model (optional)", "claude-sonnet-5-6");
+    expect(sent).toHaveTextContent(/model claude-sonnet-5-6/);
+
+    expect(ask()).toBeDisabled();
+    fireEvent.click(consent());
+    expect(ask()).toBeDisabled(); // no task yet
+    type("Task description", "   ");
+    expect(ask()).toBeDisabled();
+    type("Task description", "x".repeat(4001));
+    expect(ask()).toBeDisabled();
+    expect(screen.getByText(/at most 4000 characters; this task has 4001/)).toBeInTheDocument();
+    type("Task description", "Build it");
+    expect(ask()).toBeEnabled();
+    fireEvent.click(consent());
+    expect(ask()).toBeDisabled();
+    expect(calls(SUGGEST)).toHaveLength(0);
+  });
+
+  test("adds and selects the suggested preset, shows its origin, and launches it without Codex network", async () => {
+    const calls = open({ [SUGGEST]: () => reply(200, suggestion()) });
+    await openPanel();
+    fireEvent.click(consent());
+    fireEvent.click(ask());
+    expect(await screen.findByRole("button", { name: /^Suggested team/ })).toHaveAttribute("aria-pressed", "true");
+    expect(calls(SUGGEST)[0].body).toEqual({ root: "D:/work/app", task: "Build the login page", consent: true, harness: "claude" });
+    expect(keyOf(calls(SUGGEST)[0])).toMatch(/^[A-Za-z0-9_-]{8,}$/);
+
+    const view = within(screen.getByRole("group", { name: "AI suggestion" }));
+    expect(view.getByText("claude")).toBeInTheDocument();
+    expect(view.getByText("claude-opus-5-5")).toBeInTheDocument();
+    expect(view.getByText("Ada builds, Rex checks.")).toBeInTheDocument();
+    expect(screen.getAllByText("Review the proposed roles.")).toHaveLength(1);
+    fireEvent.click(view.getByText("3 relative paths sent"));
+    expect(within(view.getByRole("list", { name: "Paths" })).getAllByRole("listitem").map((x) => x.textContent)).toEqual(["src", "tests", "src/main.py"]);
+
+    expect(screen.getByRole("button", { name: /^Solo/ })).toHaveAttribute("aria-pressed", "false");
+    expect(card("rex").getByRole("checkbox", { name: /outbound network access/ })).not.toBeChecked();
+    expect(screen.getByLabelText("Message to Ada")).toHaveValue("Build the login page");
+    click("Register and preview");
+    await screen.findByText("Preview pv1");
+    expect((calls(R.register)[0].body as ReturnType<typeof config>).agents.map((a) => a.permission_profile)).toEqual(["member", "default"]);
+  });
+
+  test("a second suggestion needs consent again, replaces the first and keeps the project edits", async () => {
+    let n = 0;
+    const calls = open({ [SUGGEST]: () => reply(200, ++n === 1 ? suggestion() : suggestion({}, [agent("ada", "Ada", "claude", ["tests"], "member")])) });
+    await openPanel();
+    fireEvent.click(consent());
+    fireEvent.click(ask());
+    await screen.findByRole("button", { name: /^Suggested team/ });
+    expect(consent()).not.toBeChecked();
+    expect(ask()).toBeDisabled();
+    fireEvent.click(consent());
+    fireEvent.click(ask());
+    type("Project name", "Renamed"); // while the request is running
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Agent rex" })).toBeNull());
+    expect(card("ada").getByLabelText(/^Owns/)).toHaveValue("tests");
+    expect(screen.getAllByRole("button", { name: /^Suggested team/ })).toHaveLength(1);
+    expect(screen.getByLabelText("Project name")).toHaveValue("Renamed");
+    expect(keyOf(calls(SUGGEST)[1])).not.toBe(keyOf(calls(SUGGEST)[0]));
+  });
+
+  test.each([
+    [503, "adapter_disabled", /--real-adapters/],
+    [422, "consent_required", null],
+    [504, "adapter_timeout", null],
+  ])("a %i %s is shown, and the next try uses a new key", async (status, code, hint) => {
+    const calls = open({ [SUGGEST]: () => fail(status, code, `${code} message`) });
+    await openPanel();
+    fireEvent.click(consent());
+    fireEvent.click(ask());
+    expect(await screen.findByRole("alert")).toHaveTextContent(`${code} ${code} message`);
+    if (hint) expect(screen.getByText(hint)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Suggested team/ })).toBeNull();
+    fireEvent.click(ask());
+    await waitFor(() => expect(calls(SUGGEST)).toHaveLength(2));
+    expect(keyOf(calls(SUGGEST)[1])).not.toBe(keyOf(calls(SUGGEST)[0]));
+    click(/^Solo/); // the presets still work
+    expect(card("builder").getByLabelText("Name")).toHaveValue("Builder");
+  });
+
+  test("a lost answer is repeated with the same key, and a changed request is not", async () => {
+    const calls = open({ [SUGGEST]: () => { throw new TypeError("offline"); } });
+    await openPanel();
+    fireEvent.click(consent());
+    for (const n of [1, 2, 3]) {
+      if (n === 3) type("Task description", "Something else");
+      fireEvent.click(ask());
+      await waitFor(() => expect(calls(SUGGEST)).toHaveLength(n));
+      await waitFor(() => expect(ask()).toBeEnabled());
+    }
+    const [a, b, c] = calls(SUGGEST).map(keyOf);
+    expect(b).toBe(a);
+    expect(c).not.toBe(a);
+  });
+
+  test("an answer for a folder that is no longer selected is dropped", async () => {
+    let release = (_r: Response) => {};
+    open({ [SUGGEST]: () => new Promise<Response>((r) => { release = r; }) });
+    await openPanel();
+    fireEvent.click(consent());
+    fireEvent.click(ask());
+    await screen.findByRole("button", { name: "Asking..." });
+    await inspect("D:/work/other");
+    release(reply(200, suggestion()));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("group", { name: "AI suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Suggested team/ })).toBeNull();
+  });
+});
+
 test("the project page offers the same ROSTER.md adoption", async () => {
   const calls = mockFetch({
     "GET /api/v1/session": session,

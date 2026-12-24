@@ -129,6 +129,28 @@ class RelativePath(
     )
 
 
+class Harness1(StrEnum):
+    claude = 'claude'
+
+
+class SuggestRosterRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    root: LocalRoot
+    task: constr(min_length=1, max_length=4000)
+    consent: bool
+    harness: Harness1 | None = 'claude'
+    model: str | None = None
+
+
+class Id2(StrEnum):
+    solo = 'solo'
+    duo = 'duo'
+    fullstack = 'fullstack'
+    ai = 'ai'
+
+
 class InvocationMode(Enum):
     independent = 'independent'
     orchestrated = 'orchestrated'
@@ -142,12 +164,6 @@ class ExistingRoster(BaseModel):
     )
     invocation_mode: InvocationMode | None
     members: list[dict[str, str]]
-
-
-class Id2(StrEnum):
-    solo = 'solo'
-    duo = 'duo'
-    fullstack = 'fullstack'
 
 
 class State(Enum):
@@ -350,6 +366,10 @@ class ResumeWindowReceipt(BaseModel):
     )
     working_folder: str
     terminal_kind: TerminalKind | None = None
+    gui_attached: bool | None = Field(
+        None,
+        description='A local GUI viewer was launched for tmux. Launch does not confirm attachment. Use attach_command if needed.',
+    )
     attach_command: str | None = Field(
         None,
         description='Run locally to attach to an existing tmux session. Null for a Windows window. Older receipts may omit both terminal fields.',
@@ -380,7 +400,7 @@ class DefaultShell(StrEnum):
     posix = 'posix'
 
 
-class Harness1(StrEnum):
+class Harness2(StrEnum):
     claude = 'claude'
     codex = 'codex'
     opencode = 'opencode'
@@ -435,7 +455,7 @@ class AdapterCapability(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    harness: Harness1
+    harness: Harness2
     availability: Availability
     version: constr(max_length=100) | None
     reason: constr(max_length=2000) | None
@@ -783,7 +803,7 @@ class PermissionProfile(BaseModel):
         extra='forbid',
     )
     id: Id
-    harness: Harness1
+    harness: Harness2
     label: constr(min_length=1, max_length=120)
     description: constr(min_length=1, max_length=2000)
 
@@ -1093,7 +1113,7 @@ class ProjectRecord(BaseModel):
     event_cursor: EventCursor
 
 
-class Preset(BaseModel):
+class FolderPreset(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
@@ -1118,7 +1138,23 @@ class FolderInspection(BaseModel):
         None,
         description='Partial draft for Owner review. Members retain the original Markdown column names and text values.',
     )
-    presets: list[Preset]
+    presets: list[FolderPreset]
+
+
+class RosterSuggestion(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    provider: str
+    model: str
+    sent_paths: list[str] = Field(
+        ...,
+        description='Relative paths included in the prompt or local simulation. No file contents.',
+        max_length=200,
+    )
+    preset: FolderPreset
+    rationale: str
+    warnings: list[str]
 
 
 class Type_1(Enum):

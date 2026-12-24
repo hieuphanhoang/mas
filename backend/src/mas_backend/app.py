@@ -23,6 +23,7 @@ from .instance import MATCH_HEADER, PROBE_HEADER
 from .logs import Logs
 from .scaffold import Scaffold
 from .store import Store
+from .suggest_roster import suggest_roster
 from .runtime import Runtime
 from .runtime_routes import install_routes
 from .vcs import install_vcs_routes
@@ -64,7 +65,7 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
     validator, scaffold, logs = ConfigValidator(contract_dir), Scaffold(store), Logs(store)
     app.state.store, app.state.validator = store, validator
     app.state.scaffold, app.state.logs = scaffold, logs
-    app.state.capabilities = capabilities if capabilities is not None else probe_capabilities()
+    app.state.capabilities = capabilities if capabilities is not None else ({} if fake_adapter else probe_capabilities())
     handoff = Handoff(store, logs, Path(__file__).with_name("vendor_handoff.py"))
     runtime = Runtime(store, logs, handoff, app.state.capabilities, fake=fake_adapter, delay=fake_delay,
                       real=real_adapters, adapters=adapters)
@@ -249,6 +250,17 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
             return dict(status=200, body=result)
 
         return mutation(request, data, action)
+
+    @app.post("/api/v1/projects/suggest-roster")
+    async def suggest_project_roster(request: Request):
+        data = await body(request)
+        with store.receipt(request.state.principal, request.method, request.url.path,
+                           request.headers["idempotency-key"], data) as receipt:
+            if receipt["state"] == "pending":
+                result = await suggest_roster(data, validator, fake_adapter, real_adapters,
+                                              runtime.adapters.get("claude"))
+                receipt["response"] = dict(status=200, body=result)
+        return mutation_response(request, receipt["response"])
 
     @app.get("/api/v1/projects/{project_id}")
     async def project(project_id: str):

@@ -255,7 +255,7 @@ function Lane({ a, on, onSelect, times, activity }: { a: AgentView; on: boolean;
 
 /** The agent's own session: id, generation, the command to open it yourself, and (when the service
  *  supports it) a button that opens it on the machine MAS runs on: a PowerShell window on Windows, a
- *  detached tmux session to attach to on macOS and Linux. */
+ *  tmux session on macOS and Linux, with a terminal window when that machine has a desktop. */
 function SessionPanel({ projectId, a, workingFolder }: { projectId: string; a: AgentView; workingFolder: string | null }) {
   const s = a.status;
   const caps = useCapabilities();
@@ -311,12 +311,16 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   return <button type="button" className="btn" onClick={copy}><Icon name={copied ? "check" : "output"} size={15} />{copied ? "Copied" : label}</button>;
 }
 
-/** Where the session was opened. A tmux session starts detached, so the Owner needs its attach command. */
+/** Where the session was opened. A tmux session may have no window, or lose it, so its attach command always
+ *  shows. gui_attached only says that a window was launched; older receipts do not have it. */
 function TerminalReceipt({ r, tmux, name }: { r: ResumeWindowReceipt; tmux: boolean; name: string }) {
   if (!tmux) return <div className="note note--ok small">Opened in a new PowerShell window in {r.working_folder}. Calls to {name} wait until you close it.</div>;
   return (
     <div className="note note--ok small" role="group" aria-label="tmux session">
-      <div>Started in a tmux session in {r.working_folder}.{r.attach_command && " To join it, run this on the machine MAS runs on:"}</div>
+      <div>Started in a tmux session in {r.working_folder}.</div>
+      {r.gui_attached === true && <div>Opened in a local terminal window; attach command kept below.</div>}
+      {r.gui_attached === false && <div>No local terminal window was opened; attach manually with the command below.</div>}
+      {r.attach_command && <div>{r.gui_attached ? "If no window appears" : "To join it"}, run this on the machine MAS runs on:</div>}
       {r.attach_command && (
         <>
           <code className="session__cmd">{r.attach_command}</code>
