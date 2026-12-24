@@ -38,6 +38,7 @@ const inspection = (over: object = {}) => ({
   has_handoff: false, presets: [solo(), duo], ...over,
 });
 const capabilities = {
+  host_platform: "windows", default_shell: "powershell",
   adapters: ["claude", "codex", "opencode"].map((harness) => ({
     harness, availability: "available", version: "1", reason: null, modes: ["managed"], resume: true, live_delivery: false, attach: false, stop: true,
     guard_coverage: { tool_paths: "unsupported", shell_commands: "unknown", sandbox: "unknown", limitations: [`${harness} limit`] },

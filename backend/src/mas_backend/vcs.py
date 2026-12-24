@@ -314,7 +314,9 @@ class Repository:
             if content is None and entry.status == "deleted":
                 content = await self.head_file(entry.path)
             files.append(entry.view(self.folder, content))
-        return dict(folder_id=self.folder.id, head_sha=self.head, files=files,
+        ref = await self.run("symbolic-ref", "--quiet", "HEAD", allowed=(0, 1))
+        branch = ref.decode("utf-8", "replace").strip().removeprefix("refs/heads/") or None
+        return dict(folder_id=self.folder.id, head_sha=self.head, branch=branch, files=files,
                     truncated=len(entries) > len(files) or any(f["truncated"] for f in files))
 
     async def comparison(self, target, commit):
@@ -520,7 +522,16 @@ def install_vcs_routes(app, store):
 
     @app.get(base + "/vcs/status", response_model=VcsStatus)
     async def status(project_id: str, folder_id: str):
-        repo = await Repository.open(folder(project_id, folder_id))
+        target = folder(project_id, folder_id)
+        try:
+            repo = await Repository.open(target)
+        except Problem as error:
+            # A broken checkout or an unavailable Git executable must still surface.
+            if error.code != "git_error" or any(
+                os.path.lexists(parent / ".git") for parent in (target.root, *target.root.parents)
+            ):
+                raise
+            return dict(folder_id=folder_id, head_sha=None, branch=None, files=[], truncated=False)
         return await repo.status()
 
     @app.get(base + "/vcs/diff", response_model=VcsDiff)

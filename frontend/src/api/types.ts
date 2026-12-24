@@ -51,7 +51,7 @@ export type FileRev = FileContent["rev"];
 
 export type IndexSection = NonNullable<operations["getLogIndex"]["parameters"]["query"]>["section"];
 
-export type Capabilities = operations["getCapabilities"]["responses"][200]["content"]["application/json"];
+export type Capabilities = S["Capabilities"];
 export type ProjectList = operations["listProjects"]["responses"][200]["content"]["application/json"];
 export type AgentList = operations["listAgents"]["responses"][200]["content"]["application/json"];
 export type LogList = operations["listLogs"]["responses"][200]["content"]["application/json"];

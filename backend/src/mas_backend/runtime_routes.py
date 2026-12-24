@@ -10,7 +10,7 @@ from .events import BoundedEventResponse
 from pydantic import ValidationError
 
 
-def install_routes(app, runtime, events, body, mutation):
+def install_routes(app, runtime, events, body, mutation, mutation_response):
     store = runtime.store
 
     def validate(model, value):
@@ -77,6 +77,8 @@ def install_routes(app, runtime, events, body, mutation):
     @app.post("/api/v1/projects/{project_id}/agents/{agent_id}/resume-queue")
     async def control(project_id: str, agent_id: str, request: Request):
         data = await body(request)
+        if request.url.path.endswith("/resume-queue") and data == {"confirm_stopped": True}:
+            await runtime.refresh_liveness(project_id, agent_id)
         def action():
             action_name = request.url.path.rsplit("/", 1)[1]
             confirmed = False
@@ -107,10 +109,14 @@ def install_routes(app, runtime, events, body, mutation):
     @app.post("/api/v1/projects/{project_id}/agents/{agent_id}/resume-window")
     async def resume_window(project_id: str, agent_id: str, request: Request):
         data = await body(request)
-        def action():
-            no_body(data)
-            return dict(status=202, body=runtime.resume_window(project_id, agent_id))
-        return mutation(request, data, action)
+        await runtime.refresh_liveness(project_id, agent_id)
+        with store.receipt(request.state.principal, request.method, request.url.path,
+                           request.headers["idempotency-key"], data) as receipt:
+            if receipt["state"] == "pending":
+                no_body(data)
+                opened = await runtime.resume_window(project_id, agent_id)
+                receipt["response"] = dict(status=202, body=opened)
+        return mutation_response(request, receipt["response"])
 
     @app.get("/api/v1/projects/{project_id}/calls/{call_id}")
     async def get_call(project_id: str, call_id: str, request: Request):

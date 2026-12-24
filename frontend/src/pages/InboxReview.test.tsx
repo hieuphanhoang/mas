@@ -85,6 +85,25 @@ test("labels say who a path is assigned to, and the filter shows the asker's pat
   expect(screen.getByRole("group", { name: "Version-bound approval" })).toHaveTextContent("covers 2 paths at HEAD abcdef0 including 1 file hidden by the filter");
 });
 
+test.each([
+  ["a branch", { branch: "feature/x" }, "HEAD abcdef0 on feature/x - working tree 2 changed"],
+  ["a detached HEAD", { branch: null }, "HEAD abcdef0 (detached HEAD) - working tree 2 changed"],
+  ["a branch without commits", { branch: "main", head_sha: null }, "No commits yet on main - working tree 2 changed"],
+  ["a bidi control in a branch name", { branch: "a\u202eb" }, "HEAD abcdef0 on a<U+202E>b - working tree 2 changed"],
+])("the status line shows %s", async (_name, over, text) => {
+  await openAsk({ [`${FOLDER}/vcs/status`]: () => vcsStatus(files, "root", over) });
+  expect((await screen.findByText(/working tree \d/)).textContent).toContain(text);
+});
+
+test("a folder outside Git says so instead of looking like a clean repository", async () => {
+  await openAsk({
+    [`${FOLDER}/vcs/status`]: () => vcsStatus([], "root", { head_sha: null, branch: null }),
+    [`${FOLDER}/vcs/diff`]: () => fail(422, "git_error"),
+  });
+  expect(await screen.findByText(/not a readable Git repository/)).toBeInTheDocument();
+  expect(screen.queryByText(/No commits yet|detached HEAD/)).toBeNull();
+});
+
 test("every special file state has its own badge", async () => {
   await openAsk(withFiles([
     vcsFile("new.ts", { status: "renamed", old_path: "old.ts" }), vcsFile("logo.png", { is_binary: true, patch: null }), vcsFile("big.psd", { is_lfs: true }),

@@ -334,6 +334,11 @@ class ResumeQueueRequest(BaseModel):
     confirm_stopped: Literal[True]
 
 
+class TerminalKind(StrEnum):
+    window = 'window'
+    tmux_session = 'tmux_session'
+
+
 class ResumeWindowReceipt(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -341,9 +346,14 @@ class ResumeWindowReceipt(BaseModel):
     opened: Literal[True]
     command: str = Field(
         ...,
-        description='Exact PowerShell script run in the new window, including nonsecret OpenCode settings. Provider credentials are inherited privately and are not returned. This is not a managed-run launch command.',
+        description='PowerShell script or shell-quoted POSIX harness command. Credentials are inherited privately.',
     )
     working_folder: str
+    terminal_kind: TerminalKind | None = None
+    attach_command: str | None = Field(
+        None,
+        description='Run locally to attach to an existing tmux session. Null for a Windows window. Older receipts may omit both terminal fields.',
+    )
 
 
 class NullableCursor(RootModel[constr(max_length=2048) | None]):
@@ -357,6 +367,17 @@ class Detail(BaseModel):
     location: constr(max_length=500)
     code: constr(max_length=100)
     message: constr(max_length=2000)
+
+
+class HostPlatform(StrEnum):
+    windows = 'windows'
+    macos = 'macos'
+    linux = 'linux'
+
+
+class DefaultShell(StrEnum):
+    powershell = 'powershell'
+    posix = 'posix'
 
 
 class Harness1(StrEnum):
@@ -423,7 +444,7 @@ class AdapterCapability(BaseModel):
     live_delivery: bool
     attach: bool = Field(
         ...,
-        description='Interactive Owner resume-window is available on this Windows host; a real adapter and existing session are still required.',
+        description='Interactive Owner resume-window is available on this host. A real adapter and existing session are still required.',
     )
     stop: bool
     guard_coverage: GuardCoverage
@@ -933,6 +954,10 @@ class VcsStatus(BaseModel):
     )
     folder_id: Id
     head_sha: HeadSha | None
+    branch: str | None = Field(
+        ...,
+        description='Local branch name, or null for detached HEAD or a non-Git folder.',
+    )
     files: list[VcsFile]
     truncated: bool
 
@@ -1031,6 +1056,21 @@ class Agent(BaseModel):
         ...,
         description='Select (harness, id) from GET /capabilities.permission_profiles. Available harnesses expose default; never arbitrary CLI flags.',
     )
+
+
+class Capabilities(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    host_platform: HostPlatform
+    default_shell: DefaultShell
+    adapters: list[AdapterCapability]
+    permission_profiles: list[PermissionProfile] = Field(
+        ...,
+        description='Approved local profiles keyed by (harness, id), including\nid=default for each available harness. Planned/unavailable\nharnesses may have no profiles. The wizard must not invent\none or treat an absent profile as launch authorization.\n',
+    )
+    global_max_parallel: conint(ge=1)
+    observed_at: Timestamp
 
 
 class AgentView(BaseModel):

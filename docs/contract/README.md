@@ -1,5 +1,15 @@
 # MAS contract v1 - slice 1
 
+Revision 0.6.0 (AGENT-013) adds required `host_platform` and `default_shell`
+to capabilities and required nullable `branch` to VCS status. Detached HEAD
+has no branch. Outside a Git worktree, status returns null branch and HEAD
+with an empty file list. Regenerate both clients together.
+
+New resume receipts identify a Windows PowerShell `window` or a private
+`tmux_session` on Linux and macOS. Use `attach_command` to join the latter.
+Detaching keeps the queue held until the original pane exits. Both new
+receipt fields are optional for replay of previously stored responses.
+
 Revision 0.5.0 (AGENT-012) adds four Owner-only reads under
 `/projects/{project_id}/folders/{folder_id}`. Use `vcs/status` for the changed
 paths, `vcs/commits` for history and `files/content` for worktree or HEAD text.

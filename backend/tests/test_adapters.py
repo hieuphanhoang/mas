@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import sysconfig
 import time
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 import pytest
@@ -174,7 +175,8 @@ def real_runtime(tmp_path, config):
         real_adapters=True,
         adapters=adapters,
     )
-    app.state.runtime.external_reason = lambda harness, session_id: None
+    app.state.runtime.inspector.refresh = AsyncMock()
+    app.state.runtime.external_reason = lambda *_: None
     with TestClient(app, base_url="http://127.0.0.1:8766") as client:
         client.headers["X-MAS-CSRF"] = client.get("/api/v1/session").json()[
             "csrf_token"

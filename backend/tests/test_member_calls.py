@@ -1,9 +1,11 @@
+import asyncio
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -11,7 +13,7 @@ import pytest
 from mas_backend.adapters import Adapter, AdapterError
 from mas_backend.busy import ExternalSessions
 from mas_backend.capabilities import probe_capabilities
-import mas_backend.busy as busy_module
+from mas_backend.platform import inspector as busy_module
 
 from conftest import mutate
 from test_adapters import real_runtime
@@ -48,15 +50,13 @@ def test_reference_inventory_combines_claude_list_and_process_scan(monkeypatch):
     session = "11111111-1111-4111-8111-111111111111"
     monkeypatch.setattr(busy_module, "executable", lambda harness: "fake-claude")
     def run(args, **kwargs):
-        if "agents" in args:
-            return subprocess.CompletedProcess(args, 0, json.dumps([dict(sessionId=session)]), "")
-        if os.name == "nt":
-            stdout = json.dumps([dict(Name="codex.exe", CommandLine="codex exec resume " + session)])
-        else:
-            stdout = "codex exec resume " + session
-        return subprocess.CompletedProcess(args, 0, stdout, "")
+        assert args == ["fake-claude", "agents", "--json"]
+        return subprocess.CompletedProcess(args, 0, json.dumps([dict(sessionId=session)]), "")
+    process = SimpleNamespace(name=lambda: "codex.exe", cmdline=lambda: ["codex", "exec", "resume", session])
+    monkeypatch.setattr(busy_module.psutil, "process_iter", lambda: [process])
     monkeypatch.setattr(busy_module.subprocess, "run", run)
     inventory = ExternalSessions()
+    asyncio.run(inventory.refresh())
     assert inventory.reason("claude", session) == "session open elsewhere"
     assert inventory.reason("codex", session) == "session open elsewhere"
     assert inventory.reason("codex", "different-session") is None
@@ -66,11 +66,11 @@ def test_external_writer_holds_delivery_until_session_closes(real_runtime):
     client, app, _, _ = real_runtime
     first = mutate(client, "POST", A + "/call", dict(thread_ref=REF)).json()
     poll(client, P + "/calls/" + first["delivery_id"], lambda d: d["state"] == "failed")
-    app.state.runtime.external_reason = lambda harness, session_id: "session open elsewhere"
+    app.state.runtime.external_reason = lambda *_: "session open elsewhere"
     second = mutate(client, "POST", A + "/call", dict(thread_ref=REF)).json()
     held = poll(client, P + "/calls/" + second["delivery_id"], lambda d: d["reason"] == "session open elsewhere").json()
     assert held["state"] == "queued" and held["run_id"] is None
-    app.state.runtime.external_reason = lambda harness, session_id: None
+    app.state.runtime.external_reason = lambda *_: None
     done = poll(client, P + "/calls/" + second["delivery_id"], lambda d: d["state"] == "failed").json()
     assert done["reason"] == "missing_reply"
 

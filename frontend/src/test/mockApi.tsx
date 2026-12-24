@@ -2,7 +2,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import type { VcsDiff, VcsFile, VcsStatus } from "../api/types";
+import type { Capabilities, VcsDiff, VcsFile, VcsStatus } from "../api/types";
 
 export type Handler = (url: URL, init?: RequestInit) => unknown;
 
@@ -71,8 +71,8 @@ export const vcsFile = (path: string, over: Partial<VcsFile> = {}): VcsFile => (
   owner_agent_ids: [], patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,2 +1,2 @@\n same\n-old ${path}\n+new ${path}\n`, ...over,
 });
 
-export const vcsStatus = (files: VcsFile[], folder = "root"): VcsStatus => ({
-  folder_id: folder, head_sha: HEAD_SHA, files: files.map((f) => ({ ...f, patch: null })), truncated: files.some((f) => f.truncated),
+export const vcsStatus = (files: VcsFile[], folder = "root", over: Partial<VcsStatus> = {}): VcsStatus => ({
+  folder_id: folder, head_sha: HEAD_SHA, branch: "main", files: files.map((f) => ({ ...f, patch: null })), truncated: files.some((f) => f.truncated), ...over,
 });
 
 export const vcsDiff = (files: VcsFile[], digest: string | null, over: Partial<VcsDiff> = {}): VcsDiff => ({
@@ -80,7 +80,13 @@ export const vcsDiff = (files: VcsFile[], digest: string | null, over: Partial<V
   review_snapshot: { folder_id: "root", head_sha: HEAD_SHA, files: files.map((f) => f.path), digest }, ...over,
 });
 
-export const session = () => ({ csrf_token: "csrf-test", expires_at: "2026-10-30T00:00:00Z" });
+/** A Windows host unless told otherwise. */
+export const hostCapabilities = (over: Partial<Capabilities> = {}): Capabilities => ({
+  host_platform: "windows", default_shell: "powershell", adapters: [], permission_profiles: [], global_max_parallel: 2,
+  observed_at: "2026-12-24T00:00:00Z", ...over,
+});
+
+export const session =() => ({ csrf_token: "csrf-test", expires_at: "2026-10-30T00:00:00Z" });
 
 export function agentView(id: string, name: string) {
   return {

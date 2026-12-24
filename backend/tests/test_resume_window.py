@@ -15,6 +15,13 @@ from test_runtime import A, P, REF, poll
 SESSION = "11111111-1111-4111-8111-111111111111"
 
 
+@pytest.fixture(autouse=True)
+def windows_backend(monkeypatch):
+    # Exercise the Windows launch doubles on POSIX CI too.
+    monkeypatch.setattr(resume_window, "backend", lambda store: resume_window.Windows(
+        store, lambda *args: resume_window.launch(*args)))
+
+
 class Window:
     exited = False
 

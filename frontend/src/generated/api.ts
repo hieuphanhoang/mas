@@ -451,16 +451,19 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * @description Owner-only, no body. Open one visible Windows PowerShell terminal in the
-         *     agent's working folder, resuming its current explicit session ID with
+         * @description Owner-only, no body. Open a Windows PowerShell window or a private,
+         *     detached tmux session on macOS or Linux. Start in the agent's
+         *     working folder and resume its current explicit session ID with
          *     its model, permissions and provider configuration. No prompt is sent.
          *     Requires an applied configuration and explicitly enabled real adapters.
          *     No session -> 422 no_session; unsupported platform/harness -> 422
          *     unsupported_capability; active/uncertain/external writer -> 409 agent_busy.
          *     A reservation is committed before launch and holds managed deliveries
          *     queued while the terminal process lives, including harness startup.
-         *     Closing the terminal releases it; a launch failure releases it and returns
-         *     503 terminal_unavailable. Stop never kills the Owner's terminal.
+         *     Detaching from tmux keeps the reservation until the original pane exits.
+         *     Closing the terminal releases it. A launch failure releases it and returns
+         *     503 terminal_unavailable. An ambiguous launch returns 409 uncertain
+         *     and leaves the queue paused. Stop never kills the Owner's terminal.
          *     Service restart leaves outstanding reservations unknown/paused for manual
          *     reconciliation; no process adoption or guessed release. A receipt replay
          *     returns the same 202 without opening another window, even after it closes.
@@ -830,9 +833,13 @@ export interface components {
         ResumeWindowReceipt: {
             /** @constant */
             opened: true;
-            /** @description Exact PowerShell script run in the new window, including nonsecret OpenCode settings. Provider credentials are inherited privately and are not returned. This is not a managed-run launch command. */
+            /** @description PowerShell script or shell-quoted POSIX harness command. Credentials are inherited privately. */
             command: string;
             working_folder: string;
+            /** @enum {string} */
+            terminal_kind?: "window" | "tmux_session";
+            /** @description Run locally to attach to an existing tmux session. Null for a Windows window. Older receipts may omit both terminal fields. */
+            attach_command?: string | null;
         };
         NullableCursor: string | null;
         Error: {
@@ -846,6 +853,23 @@ export interface components {
             request_id: components["schemas"]["Id"];
             /** @description True only when retry is safe with the same idempotency key. uncertain is false. */
             retryable: boolean;
+        };
+        Capabilities: {
+            /** @enum {string} */
+            host_platform: "windows" | "macos" | "linux";
+            /** @enum {string} */
+            default_shell: "powershell" | "posix";
+            adapters: components["schemas"]["AdapterCapability"][];
+            /**
+             * @description Approved local profiles keyed by (harness, id), including
+             *     id=default for each available harness. Planned/unavailable
+             *     harnesses may have no profiles. The wizard must not invent
+             *     one or treat an absent profile as launch authorization.
+             */
+            permission_profiles: components["schemas"]["PermissionProfile"][];
+            /** @default 2 */
+            global_max_parallel: number;
+            observed_at: components["schemas"]["Timestamp"];
         };
         /**
          * @description Select using (harness, id). default is required for available harnesses;
@@ -869,7 +893,7 @@ export interface components {
             modes: ("managed" | "manual")[];
             resume: boolean;
             live_delivery: boolean;
-            /** @description Interactive Owner resume-window is available on this Windows host; a real adapter and existing session are still required. */
+            /** @description Interactive Owner resume-window is available on this host. A real adapter and existing session are still required. */
             attach: boolean;
             stop: boolean;
             guard_coverage: {
@@ -1034,6 +1058,8 @@ export interface components {
         VcsStatus: {
             folder_id: components["schemas"]["Id"];
             head_sha: components["schemas"]["HeadSha"];
+            /** @description Local branch name, or null for detached HEAD or a non-Git folder. */
+            branch: string | null;
             files: components["schemas"]["VcsFile"][];
             truncated: boolean;
         };
@@ -1797,19 +1823,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        adapters: components["schemas"]["AdapterCapability"][];
-                        /**
-                         * @description Approved local profiles keyed by (harness, id), including
-                         *     id=default for each available harness. Planned/unavailable
-                         *     harnesses may have no profiles; the wizard must not invent
-                         *     one or treat an absent profile as launch authorization.
-                         */
-                        permission_profiles: components["schemas"]["PermissionProfile"][];
-                        /** @default 2 */
-                        global_max_parallel: number;
-                        observed_at: components["schemas"]["Timestamp"];
-                    };
+                    "application/json": components["schemas"]["Capabilities"];
                 };
             };
             default: components["responses"]["Error"];
@@ -1939,7 +1953,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Up to 256 index and worktree changes, excluding handoff logs. Check truncated. */
+            /** @description Up to 256 index and worktree changes, excluding handoff logs. Check truncated. Outside a Git worktree, files is empty and branch and head_sha are null. */
             200: {
                 headers: {
                     [name: string]: unknown;

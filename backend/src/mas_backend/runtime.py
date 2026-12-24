@@ -15,7 +15,8 @@ from .config import resolve
 from .logs import LIVE
 from .scaffold import read_file
 from .adapters import Adapter, Outcome
-from .busy import ExternalSessions
+from .platform.base import ProcessInspector, TerminalBackend, UncertainLaunch
+from .platform.inspector import ExternalSessions, LIVE
 from . import resume_window
 
 TERMINAL = {"completed", "failed", "cancelled"}
@@ -49,10 +50,11 @@ class Runtime:
             else {}
         )
         self.api_url = "http://127.0.0.1:8790/api/v1"
-        self.external_reason = ExternalSessions().reason
-        self.windows = resume_window.Windows(store)
+        self.inspector: ProcessInspector = ExternalSessions()
+        self.windows: TerminalBackend = resume_window.backend(store)
         self.tasks = {}
         self.pump_task = None
+        self.inventory_task = self.terminal_task = None
         self.closing = False
         for delivery in store.documents("delivery"):
             if delivery["state"] in ("dispatching", "running"):
@@ -178,29 +180,61 @@ class Runtime:
         return dict(delivery, caller=dict(kind=kind, agent_id=caller_id),
                     run_started_at=run.get("started_at"), run_finished_at=run.get("finished_at"))
 
-    def resume_window(self, project_id, agent_id):
+    async def refresh_liveness(self, project_id, agent_id):
+        """Read-only preflight. Leave validation to the action so old receipts replay."""
+        if self.fake or not self.adapters:
+            return
+        key = f"{project_id}:{agent_id}"
+        status = self.store.get("agent_status", key)
+        if status and status["session_id"]:
+            try:
+                _, agent = self.agent(project_id, agent_id)
+            except Problem:
+                return
+            await asyncio.gather(self.inspector.refresh(claude=agent["harness"] == "claude"),
+                                 self.windows.refresh(key))
+        else:
+            await self.windows.refresh(key)
+
+    def external_reason(self, harness, session_id, cwd):
+        return self.inspector.reason(harness, session_id, cwd)
+
+    def session_hold(self, record, agent, status):
+        cwd = next(f["path"] for f in record["config"]["folders"] if f["id"] == agent["cwd_folder_id"])
+        return self.external_reason(agent["harness"], status["session_id"], cwd)
+
+    async def resume_window(self, project_id, agent_id):
         record, agent = self.agent(project_id, agent_id)
         adapter = self.adapters.get(agent["harness"])
         if self.fake or not resume_window.supported() or not adapter or not adapter.command:
-            raise Problem(422, "unsupported_capability", "Interactive resume requires a real supported harness on Windows.")
+            raise Problem(422, "unsupported_capability", "Interactive resume requires a real harness and PowerShell or tmux.")
         status = self.status(project_id, agent_id)
         if status["active_run_id"] or status["state"] in ("starting", "busy", "stopping", "unknown"):
             raise Problem(409, "agent_busy", "A managed or uncertain writer prevents interactive resume.")
         if not status["session_id"]:
             raise Problem(422, "no_session", "This agent has no session to resume.")
         record, agent = self.validate_target(project_id, agent_id, capacity=False)
-        held = self.windows.reason(project_id, agent_id) or self.external_reason(agent["harness"], status["session_id"])
+        held = self.windows.reason(project_id, agent_id) or self.session_hold(record, agent, status)
         if held:
             raise Problem(409, "agent_busy", held)
         cwd = resolve(record["config"], dict(folder_id=agent["cwd_folder_id"], path="."))
-        command, env = resume_window.prepare(adapter, agent, status["session_id"], cwd,
+        args, env = resume_window.arguments(adapter, agent, status["session_id"], cwd,
             [resolve(record["config"], ref) for ref in agent["owns"]],
             [resolve(record["config"], dict(folder_id=log["folder_id"],
                 path=log["relative_path"].rstrip("/") + "/handoff.py"))
              for log in record["config"]["logs"] if log["id"] in agent["log_ids"]])
-        self.windows.open(project_id, agent_id, command, env, cwd)
+        try:
+            receipt = await self.windows.open(project_id, agent_id, args, env, cwd)
+        except (UncertainLaunch, asyncio.CancelledError) as error:
+            status = self.status(project_id, agent_id)
+            status.update(state="unknown", queue_paused=True, reason="Owner terminal launch needs reconciliation.")
+            self.save_status(project_id, status)
+            self.store.db.commit()
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            raise Problem(409, "uncertain", status["reason"]) from error
         self.refresh_window_reason(project_id, agent_id)
-        return dict(opened=True, command=command, working_folder=str(cwd))
+        return receipt
 
     def refresh_window_reason(self, project_id, agent_id):
         held = self.windows.reason(project_id, agent_id)
@@ -648,15 +682,12 @@ class Runtime:
         if any(d["run_id"] in self.tasks and not self.tasks[d["run_id"]].done() for d in deliveries):
             raise Problem(409, "agent_busy", "A managed task is still active.")
         key = f"{project_id}:{agent_id}"
-        if key in self.windows.processes:
-            process = self.windows.processes[key]
-            if process is None or process.poll() is None:
-                raise Problem(409, "agent_busy", "Owner terminal is still open.")
         if status["session_id"] and not self.fake:
-            held = self.external_reason(agent["harness"], status["session_id"])
-            if held:
+            held = self.session_hold(self.store.project(project_id), agent, status)
+            if held == LIVE:
                 raise Problem(409, "agent_busy", held)
         now = stamp()
+        self.windows.reconcile_stopped(project_id, agent_id, now)
         for delivery in deliveries:
             if delivery["state"] != "uncertain":
                 continue
@@ -672,11 +703,6 @@ class Runtime:
                 if output:
                     output["eof"] = True
                     self.store.put("output", run["run_id"], output)
-        window = self.store.get("resume_window", key)
-        if window:
-            window.update(state="closed", confirmed_stopped_at=now)
-            self.store.put("resume_window", key, window)
-        self.windows.processes.pop(key, None)
         self.store.put("reconciliation", key, dict(confirmed_stopped_at=now,
             session_id=status["session_id"], run_id=status["active_run_id"], source="owner"))
         status.update(state="idle" if status["session_id"] else "offline",
@@ -711,15 +737,41 @@ class Runtime:
     async def start(self):
         self.closing = False
         self.pump_task = asyncio.create_task(self.pump())
+        self.inventory_task = asyncio.create_task(self.inventory()) if self.adapters else None
+        self.terminal_task = asyncio.create_task(self.monitor_terminals()) if self.adapters else None
 
     async def close(self):
         self.closing = True
-        if self.pump_task:
-            self.pump_task.cancel()
-            await asyncio.gather(self.pump_task, return_exceptions=True)
+        monitors = [t for t in (self.pump_task, self.inventory_task, self.terminal_task) if t]
+        for task in monitors:
+            task.cancel()
+        await asyncio.gather(*monitors, return_exceptions=True)
         for task in list(self.tasks.values()):
             task.cancel()
         await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+    async def monitor_terminals(self):
+        while not self.closing:
+            await self.windows.refresh()
+            await asyncio.sleep(0.5)
+
+    async def inventory(self):
+        # The scheduler must keep processing other agents during slow probes.
+        while not self.closing:
+            pending = set()
+            for delivery in self.store.documents("delivery"):
+                if delivery["state"] != "queued":
+                    continue
+                project, agent_id = delivery["project_id"], delivery["agent_id"]
+                status = self.store.get("agent_status", f"{project}:{agent_id}")
+                if status and status["session_id"] and not status["queue_paused"]:
+                    try:
+                        pending.add(self.agent(project, agent_id)[1]["harness"])
+                    except Problem:
+                        continue  # tick handles removed or reconfigured agents
+            if pending:
+                await self.inspector.refresh(claude="claude" in pending)
+            await asyncio.sleep(0.5)
 
     async def pump(self):
         while not self.closing:
@@ -766,7 +818,7 @@ class Runtime:
                     )
                     if status["session_id"]:
                         held = self.windows.reason(project_id, agent_id) or (
-                            self.external_reason(agent["harness"], status["session_id"]) if not self.fake else None)
+                            self.session_hold(current, agent, status) if not self.fake else None)
                         if held:
                             if delivery["reason"] != held:
                                 delivery["reason"] = held

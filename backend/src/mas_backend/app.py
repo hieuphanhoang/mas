@@ -13,10 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
-from .capabilities import probe_capabilities
-from .common import Problem, digest, token
+from .capabilities import host_capabilities, probe_capabilities
+from .common import Problem, digest, stamp, token
 from .config import ConfigValidator
-from .generated import FolderInspection, LocalRoot, Preview, ProjectRecord, ThreadDocument
+from .generated import Capabilities, FolderInspection, LocalRoot, Preview, ProjectRecord, ThreadDocument
 from .inspect import inspect_folder
 from .logs import Logs
 from .scaffold import Scaffold
@@ -171,6 +171,9 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
     def mutation(request, data, action):
         result = store.mutate(request.state.principal, request.method, request.url.path,
                               request.headers["idempotency-key"], data, action)
+        return mutation_response(request, result)
+
+    def mutation_response(request, result):
         if "problem" in result:
             return error_response(Problem(result["status"], **result["problem"]), request)
         return JSONResponse(result["body"], status_code=result["status"], headers=result.get("headers", {}))
@@ -193,7 +196,9 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
         return response
 
     def current_capabilities():
-        value = copy.deepcopy(app.state.capabilities)
+        value = dict(adapters=[], permission_profiles=[], global_max_parallel=2,
+                     observed_at=stamp(), **host_capabilities())
+        value.update(copy.deepcopy(app.state.capabilities))
         if fake_adapter:
             value["adapters"] = [runtime.capability({"harness": h}) for h in ("claude", "codex", "opencode", "gemini", "relay")]
             value["permission_profiles"] = [dict(id=profile, harness=h, label="Fake adapter: " + profile,
@@ -201,7 +206,7 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
                 for h in ("claude", "codex", "opencode") for profile in ("default", "member")]
         return value
 
-    @app.get("/api/v1/capabilities")
+    @app.get("/api/v1/capabilities", response_model=Capabilities)
     async def capabilities_route():
         return current_capabilities()
 
@@ -329,7 +334,7 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
         items, next_cursor = store.paginate(items, request.state.principal + ":inbox", limit, cursor)
         return dict(items=items, next_cursor=next_cursor, sources=sources)
 
-    install_routes(app, runtime, events, body, mutation)
+    install_routes(app, runtime, events, body, mutation, mutation_response)
     install_vcs_routes(app, store)
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])

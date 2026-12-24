@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { idempotencyKey, post } from "../api/client";
-import { useAgentAction, useAgents, useCalls, useLogIndex, useLogs, useProject, useRecentCalls, useRunOutput, useThread } from "../api/queries";
+import { useAgentAction, useAgents, useCalls, useCapabilities, useLogIndex, useLogs, useProject, useRecentCalls, useRunOutput, useThread } from "../api/queries";
 import { useMutation } from "@tanstack/react-query";
 import { textToPathRefs } from "../lib/projectConfig";
 import { resumeCommand } from "../lib/resume";
@@ -253,20 +253,20 @@ function Lane({ a, on, onSelect, times, activity }: { a: AgentView; on: boolean;
 }
 
 /** The agent's own session: id, generation, the command to open it yourself, and (when the service
- *  supports it) a button that opens it in a terminal window on this PC. */
+ *  supports it) a button that opens it on the machine MAS runs on: a PowerShell window on Windows, a
+ *  detached tmux session to attach to on macOS and Linux. */
 function SessionPanel({ projectId, a, workingFolder }: { projectId: string; a: AgentView; workingFolder: string | null }) {
   const s = a.status;
-  const resume = resumeCommand({ harness: a.config.harness, sessionId: s.session_id, model: a.config.model, workingFolder });
-  const cmd = resume && "command" in resume ? resume.command : null;
-  const [copied, setCopied] = useState(false);
+  const caps = useCapabilities();
+  const resume = resumeCommand({ harness: a.config.harness, sessionId: s.session_id, model: a.config.model, workingFolder, defaultShell: caps.data?.default_shell });
+  // While the shell is still loading the command could be in the wrong syntax, so it is not offered yet.
+  const cmd = !caps.isPending && resume && "command" in resume ? resume.command : null;
   const open = useMutation({
     mutationFn: async () => (await post<ResumeWindowReceipt>(`/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(a.config.id)}/resume-window`, undefined, { idempotencyKey: idempotencyKey() })).data,
   });
   const busy = s.state === "busy" || s.state === "starting" || s.state === "stopping";
-  const copy = async () => {
-    if (!cmd) return;
-    try { await navigator.clipboard.writeText(cmd); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
-  };
+  // The receipt says what was opened; before that (or for an older receipt) the host decides.
+  const tmux = open.data?.terminal_kind ? open.data.terminal_kind === "tmux_session" : !!caps.data && caps.data.host_platform !== "windows";
   return (
     <div className="session">
       <div className="row row--between">
@@ -278,20 +278,47 @@ function SessionPanel({ projectId, a, workingFolder }: { projectId: string; a: A
         <>
           {cmd && <code className="session__cmd">{cmd}</code>}
           <div className="row">
-            {cmd && <button className="btn" onClick={copy}><Icon name={copied ? "check" : "output"} size={15} />{copied ? "Copied" : "Copy resume command"}</button>}
+            {cmd && <CopyButton text={cmd} label="Copy resume command" />}
             {a.capabilities.attach && (
-              <button className="btn btn--primary" disabled={busy || open.isPending} onClick={() => open.mutate()} title={busy ? "Wait until the agent finishes its turn" : "Opens this agent's session in a new terminal window"}>
+              <button className="btn btn--primary" disabled={busy || open.isPending} onClick={() => open.mutate()} title={busy ? "Wait until the agent finishes its turn" : tmux ? "Starts this agent's session in tmux and shows the command to attach to it" : "Opens this agent's session in a new terminal window"}>
                 <Icon name="call" size={15} />Open in terminal
               </button>
             )}
           </div>
           <div className="muted small">
-            {busy ? "The agent is working now. Open its session when it is idle: two writers on one session break it." : "While its window is open, MAS holds new calls to this agent. Close the window to let them run."}
+            {busy ? "The agent is working now. Open its session when it is idle: two writers on one session break it."
+              : tmux ? "While its tmux session is live, MAS holds new calls to this agent. Exit the harness to let them run."
+              : "While its window is open, MAS holds new calls to this agent. Close the window to let them run."}
           </div>
           <ErrorNote error={open.error} />
-          {open.data && <div className="note note--ok small">Opened in a new PowerShell window in {open.data.working_folder}. Calls to {a.config.name} wait until you close it.</div>}
+          {open.data && <TerminalReceipt r={open.data} tmux={tmux} name={a.config.name} />}
         </>
       )}
+    </div>
+  );
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
+  };
+  return <button type="button" className="btn" onClick={copy}><Icon name={copied ? "check" : "output"} size={15} />{copied ? "Copied" : label}</button>;
+}
+
+/** Where the session was opened. A tmux session starts detached, so the Owner needs its attach command. */
+function TerminalReceipt({ r, tmux, name }: { r: ResumeWindowReceipt; tmux: boolean; name: string }) {
+  if (!tmux) return <div className="note note--ok small">Opened in a new PowerShell window in {r.working_folder}. Calls to {name} wait until you close it.</div>;
+  return (
+    <div className="note note--ok small" role="group" aria-label="tmux session">
+      <div>Started in a tmux session in {r.working_folder}.{r.attach_command && " To join it, run this on the machine MAS runs on:"}</div>
+      {r.attach_command && (
+        <>
+          <code className="session__cmd">{r.attach_command}</code>
+          <div className="row"><CopyButton text={r.attach_command} label="Copy attach command" /></div>
+        </>
+      )}
+      <div>Detaching from tmux (Ctrl+B, then D) keeps the session live. Calls to {name} wait until the harness exits.{r.attach_command && " Keep this command: it is not shown again after you leave this panel."}</div>
     </div>
   );
 }
@@ -359,7 +386,7 @@ function Drawer({ projectId, a, onClose, workingFolder }: { projectId: string; a
       <div className="drawer__body">
       {s.state === "unknown" && (
         <div className="note small">
-          MAS cannot tell whether {a.config.name}'s last run or terminal window is still going (for example after a restart).
+          MAS cannot tell whether {a.config.name}'s last run or terminal session is still going (for example after a restart).
           If you are sure it has stopped, free the agent. Its session is kept.
           <div className="row" style={{ marginTop: 8 }}>
             <Button disabled={act.resumeQueue.isPending} onClick={() => act.resumeQueue.mutate({ agent: a.config.id, key: idempotencyKey(), confirmStopped: true })}>It has stopped - free {a.config.name}</Button>

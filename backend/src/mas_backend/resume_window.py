@@ -1,29 +1,27 @@
-"""Owner-owned interactive terminals. No process adoption, output capture or kill."""
-import base64
+"""Interactive harness arguments and compatibility imports for Windows callers."""
 import json
 import os
-from pathlib import Path
+import shutil
 import subprocess
 
 from .adapters import AdapterError, clean_environment, valid_session
-from .common import Problem, stamp
+from .common import Problem
 from .opencode import launch_environment
-
-
-def powershell():
-    return Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+from .platform.terminal_posix import Posix
+from .platform.terminal_windows import Windows, launch, literal, powershell, script
 
 
 def supported():
-    return os.name == "nt" and powershell().is_file()
+    return powershell().is_file() if os.name == "nt" else bool(shutil.which("tmux"))
 
 
-def literal(value):
-    # PowerShell treats smart single quotes as delimiters too.
-    return "'" + "".join(c * 2 if c in "'\u2018\u2019\u201a\u201b" else c for c in str(value)) + "'"
+def backend(store):
+    if os.name == "nt":
+        return Windows(store, lambda *args: launch(*args))
+    return Posix(store)
 
 
-def prepare(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
+def arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
     harness = agent["harness"]
     if not valid_session(harness, session_id):
         raise Problem(409, "uncertain", "Stored session ID cannot be resumed safely.")
@@ -54,7 +52,6 @@ def prepare(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
         raise Problem(422, "unsupported_capability", "Harness has no interactive resume.")
 
     env = clean_environment(dict(UV_CACHE_DIR=str(cwd / ".agents/mas/uv-cache"), UV_OFFLINE="true"))
-    settings = {}
     if harness == "opencode":
         try:
             settings = launch_environment(agent["model"], agent["permission_profile"], env,
@@ -67,57 +64,11 @@ def prepare(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
             config["agent"]["mas"].update(model=agent["model"], variant=agent["effort"])
             settings["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
         env.update(settings)
-    # Secret provider keys stay in the inherited environment, never in the
-    # returned command, encoded command line, receipts or project files.
-    statements = ["$ErrorActionPreference = 'Stop'", "Set-Location -LiteralPath " + literal(cwd)]
-    statements += ["$env:" + key + " = " + literal(value)
-                   for key, value in settings.items() if key.startswith("OPENCODE_")]
-    statements.append("& " + " ".join(literal(arg) for arg in args))
-    return "; ".join(statements), env
+    return args, env
 
 
-def launch(command, env, cwd):
-    return subprocess.Popen(
-        [str(powershell()), "-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand",
-         base64.b64encode(command.encode("utf-16le")).decode("ascii")],
-        cwd=cwd, env=env, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10),
-    )
-
-
-class Windows:
-    def __init__(self, store):
-        self.store = store
-        self.processes = {}
-
-    def reason(self, project_id, agent_id):
-        key = f"{project_id}:{agent_id}"
-        if key in self.processes:
-            process = self.processes[key]
-            if process is None or process.poll() is None:
-                return "session open elsewhere (Owner terminal)"
-            del self.processes[key]
-            self.store.put("resume_window", key, dict(project_id=project_id, agent_id=agent_id, state="closed"))
-            self.store.db.commit()
-        saved = self.store.get("resume_window", key)
-        if saved and saved["state"] != "closed":
-            return "Owner terminal liveness unknown after restart; reconciliation required"
-        return None
-
-    def open(self, project_id, agent_id, command, env, cwd):
-        key = f"{project_id}:{agent_id}"
-        self.processes[key] = None  # reserve before spawning, no await gap
-        saved = dict(project_id=project_id, agent_id=agent_id, state="opening", started_at=stamp())
-        self.store.put("resume_window", key, saved)
-        self.store.db.commit()
-        try:
-            process = launch(command, env, cwd)
-        except OSError as error:
-            self.processes.pop(key, None)
-            saved["state"] = "closed"
-            self.store.put("resume_window", key, saved)
-            self.store.db.commit()
-            raise Problem(503, "terminal_unavailable", "Could not open the Owner terminal: " + str(error))
-        self.processes[key] = process
-        saved["state"] = "open"
-        self.store.put("resume_window", key, saved)
-        self.store.db.commit()
+def prepare(adapter, agent, session_id, cwd, owned_paths, handoff_paths):
+    """Legacy copy command with generated, nonsecret OpenCode settings."""
+    args, env = arguments(adapter, agent, session_id, cwd, owned_paths, handoff_paths)
+    settings = [f"$env:{key} = {literal(value)}" for key, value in env.items() if key.startswith("OPENCODE_")]
+    return "; ".join([*settings, script(args, cwd)]), env

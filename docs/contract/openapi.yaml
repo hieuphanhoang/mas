@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MAS slice-1 API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     One local machine, loopback
     only, no login screen. GET /session bootstraps an HttpOnly SameSite=Strict
@@ -106,24 +106,7 @@ paths:
           description: Includes unavailable/planned adapters with explicit reasons.
           content:
             application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [adapters, permission_profiles, global_max_parallel, observed_at]
-                properties:
-                  adapters:
-                    type: array
-                    items: {$ref: '#/components/schemas/AdapterCapability'}
-                  permission_profiles:
-                    type: array
-                    items: {$ref: '#/components/schemas/PermissionProfile'}
-                    description: |
-                      Approved local profiles keyed by (harness, id), including
-                      id=default for each available harness. Planned/unavailable
-                      harnesses may have no profiles; the wizard must not invent
-                      one or treat an absent profile as launch authorization.
-                  global_max_parallel: {type: integer, minimum: 1, default: 2}
-                  observed_at: {$ref: '#/components/schemas/Timestamp'}
+              schema: {$ref: '#/components/schemas/Capabilities'}
         default: {$ref: '#/components/responses/Error'}
   /projects:
     get:
@@ -223,7 +206,7 @@ paths:
         - {$ref: '#/components/parameters/FolderId'}
       responses:
         '200':
-          description: Up to 256 index and worktree changes, excluding handoff logs. Check truncated.
+          description: Up to 256 index and worktree changes, excluding handoff logs. Check truncated. Outside a Git worktree, files is empty and branch and head_sha are null.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/VcsStatus'}
@@ -512,16 +495,19 @@ paths:
       security: [{LocalSession: [], CsrfToken: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       description: |
-        Owner-only, no body. Open one visible Windows PowerShell terminal in the
-        agent's working folder, resuming its current explicit session ID with
+        Owner-only, no body. Open a Windows PowerShell window or a private,
+        detached tmux session on macOS or Linux. Start in the agent's
+        working folder and resume its current explicit session ID with
         its model, permissions and provider configuration. No prompt is sent.
         Requires an applied configuration and explicitly enabled real adapters.
         No session -> 422 no_session; unsupported platform/harness -> 422
         unsupported_capability; active/uncertain/external writer -> 409 agent_busy.
         A reservation is committed before launch and holds managed deliveries
         queued while the terminal process lives, including harness startup.
-        Closing the terminal releases it; a launch failure releases it and returns
-        503 terminal_unavailable. Stop never kills the Owner's terminal.
+        Detaching from tmux keeps the reservation until the original pane exits.
+        Closing the terminal releases it. A launch failure releases it and returns
+        503 terminal_unavailable. An ambiguous launch returns 409 uncertain
+        and leaves the queue paused. Stop never kills the Owner's terminal.
         Service restart leaves outstanding reservations unknown/paused for manual
         reconciliation; no process adoption or guessed release. A receipt replay
         returns the same 202 without opening another window, even after it closes.
@@ -938,8 +924,12 @@ components:
         opened: {const: true}
         command:
           type: string
-          description: Exact PowerShell script run in the new window, including nonsecret OpenCode settings. Provider credentials are inherited privately and are not returned. This is not a managed-run launch command.
+          description: PowerShell script or shell-quoted POSIX harness command. Credentials are inherited privately.
         working_folder: {type: string}
+        terminal_kind: {type: string, enum: [window, tmux_session]}
+        attach_command:
+          type: [string, 'null']
+          description: Run locally to attach to an existing tmux session. Null for a Windows window. Older receipts may omit both terminal fields.
     NullableCursor: {type: [string, 'null'], maxLength: 2048}
     Error:
       type: object
@@ -961,6 +951,26 @@ components:
               message: {type: string, maxLength: 2000}
         request_id: {$ref: '#/components/schemas/Id'}
         retryable: {type: boolean, description: 'True only when retry is safe with the same idempotency key. uncertain is false.'}
+    Capabilities:
+      type: object
+      additionalProperties: false
+      required: [adapters, permission_profiles, global_max_parallel, observed_at, host_platform, default_shell]
+      properties:
+        host_platform: {type: string, enum: [windows, macos, linux]}
+        default_shell: {type: string, enum: [powershell, posix]}
+        adapters:
+          type: array
+          items: {$ref: '#/components/schemas/AdapterCapability'}
+        permission_profiles:
+          type: array
+          items: {$ref: '#/components/schemas/PermissionProfile'}
+          description: |
+            Approved local profiles keyed by (harness, id), including
+            id=default for each available harness. Planned/unavailable
+            harnesses may have no profiles. The wizard must not invent
+            one or treat an absent profile as launch authorization.
+        global_max_parallel: {type: integer, minimum: 1, default: 2}
+        observed_at: {$ref: '#/components/schemas/Timestamp'}
     PermissionProfile:
       type: object
       additionalProperties: false
@@ -986,7 +996,7 @@ components:
         modes: {type: array, uniqueItems: true, items: {type: string, enum: [managed, manual]}}
         resume: {type: boolean}
         live_delivery: {type: boolean}
-        attach: {type: boolean, description: 'Interactive Owner resume-window is available on this Windows host; a real adapter and existing session are still required.'}
+        attach: {type: boolean, description: 'Interactive Owner resume-window is available on this host. A real adapter and existing session are still required.'}
         stop: {type: boolean}
         guard_coverage:
           type: object
@@ -1195,10 +1205,11 @@ components:
     VcsStatus:
       type: object
       additionalProperties: false
-      required: [folder_id, head_sha, files, truncated]
+      required: [folder_id, head_sha, branch, files, truncated]
       properties:
         folder_id: {$ref: '#/components/schemas/Id'}
         head_sha: {$ref: '#/components/schemas/HeadSha'}
+        branch: {type: [string, 'null'], description: 'Local branch name, or null for detached HEAD or a non-Git folder.'}
         files: {type: array, items: {$ref: '#/components/schemas/VcsFile'}}
         truncated: {type: boolean}
     VcsDiff:

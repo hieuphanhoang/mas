@@ -1,7 +1,14 @@
 """Version probes only: never start a model turn or change authentication."""
+import sys
+
 from .common import stamp
 from .adapters import Adapter
 from .resume_window import supported
+
+
+def host_capabilities():
+    host = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+    return dict(host_platform=host, default_shell="powershell" if host == "windows" else "posix")
 
 
 def probe_capabilities():
@@ -43,4 +50,5 @@ def probe_capabilities():
                 description=("Allow the handoff CLI and mas call Bash/PowerShell prefixes, owned-path Edit rules (also cover Write), and owned Python files/pytest targets without extra arguments. No inline Python or other modules; executed scripts are not isolated. Other approval-requiring commands are denied." if harness == "claude" else
                              "Network on: workspace-write with approval_policy=never and command network access enabled. The Owner accepted access to any host for this profile; not restricted to localhost.") +
                             " Owner selects at setup; no runtime permission prompts. Workflow ownership is not OS isolation."))
-    return dict(adapters=adapters, permission_profiles=profiles, global_max_parallel=2, observed_at=stamp())
+    return dict(adapters=adapters, permission_profiles=profiles, global_max_parallel=2,
+                observed_at=stamp(), **host_capabilities())

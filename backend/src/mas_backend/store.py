@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import timedelta
 
 from .common import Problem, digest, encoded, stamp, token, utcnow
@@ -13,6 +14,7 @@ class Store:
         directory.mkdir(parents=True, exist_ok=True)
         self.directory = directory
         self.lock = threading.RLock()
+        self.in_flight = set()
         self.db = sqlite3.connect(directory / "registry.sqlite3", check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
@@ -139,6 +141,14 @@ class Store:
         return cookie, value
 
     def mutate(self, principal, method, path, key, body, action):
+        with self.lock, self.receipt(principal, method, path, key, body) as receipt:
+            if receipt["state"] == "pending":
+                receipt["response"] = action()
+        return receipt["response"]
+
+    @contextmanager
+    def receipt(self, principal, method, path, key, body):
+        """Claim once before I/O. No open transaction or lock spans an async launch."""
         scope = digest(encoded([principal, method, path, key]))
         body_hash = digest(encoded(body))
         with self.lock:
@@ -147,26 +157,34 @@ class Store:
                 if receipt["body_hash"] != body_hash:
                     raise Problem(409, "idempotency_conflict", "Key was already used with a different body.")
                 if receipt["state"] != "complete":
+                    if scope in self.in_flight:
+                        raise Problem(409, "operation_in_progress", "The original request is still running.",
+                                      retryable=True)
                     raise Problem(409, "uncertain", "Interrupted operation; reconcile project/apply journal before retry.")
-                return receipt["response"]
-            receipt = dict(body_hash=body_hash, state="pending", expires_at=stamp(utcnow() + timedelta(days=7)))
+            else:
+                receipt = dict(body_hash=body_hash, state="pending", expires_at=stamp(utcnow() + timedelta(days=7)))
+                self.put("receipt", scope, receipt)
+                self.db.commit()
+                self.in_flight.add(scope)
+        if receipt["state"] == "complete":
+            yield receipt
+            return
+        try:
+            yield receipt
+        except Problem as error:
+            self.db.rollback()
+            receipt["response"] = {"status": error.status, "problem": {
+                "code": error.code, "message": error.message, "details": error.details,
+                "retryable": error.retryable}}
+        except Exception:
+            self.db.rollback()
+            raise
+        finally:
+            self.in_flight.discard(scope)
+        with self.lock:
+            receipt["state"] = "complete"
             self.put("receipt", scope, receipt)
             self.db.commit()
-            try:
-                response = action()
-            except Problem as error:
-                self.db.rollback()
-                # Apply may already have durably recorded a partial failure.
-                response = {"status": error.status, "problem": {
-                    "code": error.code, "message": error.message, "details": error.details,
-                    "retryable": error.retryable}}
-            except Exception:
-                self.db.rollback()
-                raise
-            receipt.update(state="complete", response=response)
-            self.put("receipt", scope, receipt)
-            self.db.commit()
-            return response
 
     def paginate(self, items, scope, limit, cursor):
         if cursor:

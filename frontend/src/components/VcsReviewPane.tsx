@@ -88,7 +88,10 @@ function FolderReview({ projectId, folderId, agents, asker, jump, onJumped, atta
   const target: DiffTarget = tab === "commits" ? "commit" : tab;
   const status = useVcsStatus(projectId, folderId);
   const diff = useVcsDiff(projectId, folderId, target, { commit: tab === "commits" ? commit : undefined, path: only });
-  const noGit = status.error instanceof ApiError && status.error.code === "git_error";
+  // Outside a Git worktree the status has neither a HEAD nor a branch (contract 0.6.0); a repository that
+  // cannot be read is an error. A branch without commits has a name but no HEAD.
+  const noGit = status.error instanceof ApiError ? status.error.code === "git_error"
+    : !!status.data && !status.data.head_sha && !status.data.branch;
   // After a failed refresh the last diff is still in memory; never present it as current.
   const data = diff.error ? undefined : diff.data;
 
@@ -215,7 +218,7 @@ function Toggle({ on, ...rest }: { on: boolean } & React.ButtonHTMLAttributes<HT
 function StatusLine({ q }: { q: ReturnType<typeof useVcsStatus> }) {
   if (q.isLoading) return <Loading />;
   if (q.error || !q.data) return <ErrorNote error={q.error} />;
-  const { files, head_sha, truncated } = q.data;
+  const { files, head_sha, branch, truncated } = q.data;
   const n = (f: (x: VcsFile) => boolean) => files.filter(f).length;
   const untracked = n((f) => f.status === "untracked");
   const parts = [
@@ -227,7 +230,8 @@ function StatusLine({ q }: { q: ReturnType<typeof useVcsStatus> }) {
   ].filter(Boolean);
   return (
     <div className="muted small">
-      {head_sha ? <>HEAD <code title={head_sha}>{shortSha(head_sha)}</code></> : "No commits yet"} - working tree {files.length || truncated ? parts.join(", ") : "clean"}
+      {head_sha ? <>HEAD <code title={head_sha}>{shortSha(head_sha)}</code></> : "No commits yet"}
+      {branch ? <> on <code>{visible(branch)}</code></> : " (detached HEAD)"} - working tree {files.length || truncated ? parts.join(", ") : "clean"}
     </div>
   );
 }
