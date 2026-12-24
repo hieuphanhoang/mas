@@ -26,6 +26,7 @@ cache-keys = [
     { file = "build_backend.py" },
     { file = "src/**/*.py" },
     { file = "src/mas_backend/_bundled/**/*" },
+    { file = "../docs/contract/*" },
 ]
 
 [tool.pytest.ini_options]

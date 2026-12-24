@@ -2,12 +2,13 @@
 import copy
 import json
 import re
+import secrets
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
@@ -18,6 +19,7 @@ from .common import Problem, digest, stamp, token
 from .config import ConfigValidator
 from .generated import Capabilities, FolderInspection, LocalRoot, Preview, ProjectRecord, ThreadDocument
 from .inspect import inspect_folder
+from .instance import MATCH_HEADER, PROBE_HEADER
 from .logs import Logs
 from .scaffold import Scaffold
 from .store import Store
@@ -103,7 +105,6 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
                     if not session and not request.state.agent_credential:
                         raise Problem(401, "unauthorized", "Bootstrap a local session first.")
                     if request.method not in ("GET", "HEAD", "OPTIONS"):
-                        import secrets
                         if not request.state.agent_credential and not secrets.compare_digest(request.headers.get("x-mas-csrf", ""), session["csrf_token"]):
                             raise Problem(403, "csrf_invalid", "Missing or invalid CSRF token.")
                         key = request.headers.get("idempotency-key", "")
@@ -179,7 +180,12 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
         return JSONResponse(result["body"], status_code=result["status"], headers=result.get("headers", {}))
 
     @app.get("/api/v1/health")
-    async def health():
+    async def health(request: Request, response: Response):
+        # Only a caller who already read this instance's token learns anything.
+        expected = getattr(app.state, "instance_token", None)
+        probe = request.headers.get(PROBE_HEADER)
+        if expected and probe and secrets.compare_digest(probe.encode(), expected.encode()):
+            response.headers[MATCH_HEADER] = "true"
         return dict(status="ok", api_version="v1")
 
     @app.get("/api/v1/session")

@@ -37,7 +37,7 @@ def contract_response(response, path, method="get", status="200"):
 
 
 def test_fixture_schema_and_semantics(tmp_path, monkeypatch):
-    source = Path(__file__).parent / "fixtures/self-project.json"
+    source = Path(__file__).resolve().parent / "fixtures/self-project.json"
     fixture = load_registration(source)
     assert fixture["project"]["root"] == fixture["folders"][0]["path"] == REPO.as_posix()
     ConfigValidator(CONTRACT).validate(fixture)

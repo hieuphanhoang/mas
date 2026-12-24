@@ -9,11 +9,13 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import tarfile
 import tomllib
 import zipfile
 
 ROOT = Path(__file__).parent
+CONTRACT_FILES = ("openapi.yaml", "project.schema.json", "events.schema.json")
 
 
 def _verify_bundled_handoff(src_root: Path):
@@ -29,6 +31,31 @@ def _verify_bundled_handoff(src_root: Path):
         actual = hashlib.sha256(target.read_bytes()).hexdigest()
         if actual != expected:
             raise RuntimeError(f"Bundled handoff SHA256 mismatch for {name}: {actual} != {expected}")
+
+
+def _verify_staged_release(src_root: Path):
+    """Check the assets scripts/build_release.py stages; a dev checkout has none."""
+    bundled = src_root / "mas_backend" / "_bundled"
+    contract = bundled / "contract"
+    if contract.exists():
+        found = {p.relative_to(contract).as_posix() for p in contract.rglob("*") if p.is_file()}
+        if found != set(CONTRACT_FILES):
+            raise RuntimeError(f"Staged contract must contain exactly {sorted(CONTRACT_FILES)}, found {sorted(found)}")
+        for name in CONTRACT_FILES:
+            data = (contract / name).read_bytes()
+            if name.endswith(".json"):
+                json.loads(data)
+            source = ROOT.parent / "docs" / "contract" / name
+            if source.is_file() and source.read_bytes() != data:
+                raise RuntimeError(f"Staged contract is stale: {name} differs from {source}")
+    static = bundled / "static"
+    if static.exists():
+        index = static / "index.html"
+        if not index.is_file():
+            raise RuntimeError(f"Staged web UI has no index.html: {static}")
+        for asset in re.findall(r'(?:src|href)="/(assets/[^"?#]+)"', index.read_text(encoding="utf-8")):
+            if not (static / asset).is_file():
+                raise RuntimeError(f"Staged web UI is missing {asset}")
 
 
 def _package_files(src_root: Path):
@@ -57,6 +84,7 @@ def _build(wheel_directory, editable=False):
     if editable:
         files["mas_backend.pth"] = (str(ROOT / "src") + "\n").encode()
     else:
+        _verify_staged_release(ROOT / "src")
         for path in _package_files(ROOT / "src"):
             files[path.relative_to(ROOT / "src").as_posix()] = path.read_bytes()
     rows = []
@@ -87,6 +115,7 @@ def build_sdist(sdist_directory, config_settings=None):
     name = project["name"].replace("-", "_")
     version = project["version"]
     _verify_bundled_handoff(ROOT / "src")
+    _verify_staged_release(ROOT / "src")
     prefix = f"{name}-{version}"
     filename = f"{prefix}.tar.gz"
     metadata = (f"Metadata-Version: 2.3\nName: {project['name']}\nVersion: {version}\n"

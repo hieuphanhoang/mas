@@ -1,16 +1,63 @@
 import argparse
 import asyncio
+from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import signal
 import socket
+import sys
+import threading
+import webbrowser
 
 import uvicorn
 
 from .app import create_app
-from .common import Problem
+from .common import Problem, token
+from .instance import (StateLocked, base_url, clear_instance, matches, state_lock, wait_for_running,
+                       write_instance)
+from .state_migration import import_state, refuse_migrated
 
-REPO = Path(__file__).resolve().parents[3]
+PACKAGE = Path(__file__).resolve().parent
+# An installed package can sit closer to the filesystem root than a checkout.
+REPO = PACKAGE.parents[min(2, len(PACKAGE.parents) - 1)]
+
+
+@dataclass(frozen=True)
+class RuntimePaths:
+    settings: Path
+    state_dir: Path
+    contract_dir: Path
+    static_dir: Path
+
+
+def resolve_runtime_paths(platform=None, env=None, home=None, repo_root=None):
+    """Defaults for the four path options: repo-relative in a checkout, else
+    bundled assets plus the OS per-user config and data directories."""
+    repo = REPO if repo_root is None else Path(repo_root)
+    if (repo / "docs/contract/openapi.yaml").is_file():
+        return RuntimePaths(repo / "backend/dev.settings.json", repo / "backend/state",
+                            repo / "docs/contract", repo / "frontend/dist")
+    platform = sys.platform if platform is None else platform
+    env = os.environ if env is None else env
+
+    def base(variable, *fallback):
+        value = env.get(variable) if variable else None
+        # The XDG specification says to ignore relative values.
+        if value and (Path(value).is_absolute() or PurePosixPath(value).is_absolute()):
+            return Path(value) / "mas"
+        return (Path.home() if home is None else Path(home)).joinpath(*fallback, "mas")
+
+    if platform == "win32":
+        config = data = base("LOCALAPPDATA", "AppData", "Local")
+    elif platform == "darwin":
+        config = data = base(None, "Library", "Application Support")
+    else:
+        config = base("XDG_CONFIG_HOME", ".config")
+        data = base("XDG_DATA_HOME", ".local", "share")
+    bundled = Path(__file__).with_name("_bundled")
+    return RuntimePaths(config / "settings.json", data / "state", bundled / "contract", bundled / "static")
 
 
 def bind_loopback_socket(host: str, port: int) -> socket.socket:
@@ -49,20 +96,112 @@ def load_registration(path):
     return config
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="mas", description="Single-process loopback MAS backend")
-    sub = parser.add_subparsers(dest="command", required=True)
-    serve = sub.add_parser("serve")
-    serve.add_argument("--host", choices=["127.0.0.1", "::1"], default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8790)
-    serve.add_argument("--settings", type=Path, default=REPO / "backend/dev.settings.json")
-    serve.add_argument("--state-dir", type=Path, default=REPO / "backend/state")
-    serve.add_argument("--contract-dir", type=Path, default=REPO / "docs/contract")
-    serve.add_argument("--static-dir", type=Path, default=REPO / "frontend/dist")
-    serve.add_argument("--register", type=Path, help="Register fixture on first run, preserving any existing draft; relative project/folder paths are based on the JSON file")
-    adapter_mode = serve.add_mutually_exclusive_group()
+def add_service_arguments(parser):
+    note = " (default: repo path in a checkout, otherwise "
+    parser.add_argument("--host", choices=["127.0.0.1", "::1"], default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8790)
+    parser.add_argument("--settings", type=Path, help="Optional settings JSON" + note + "the user config directory)")
+    parser.add_argument("--state-dir", type=Path, help="Registry and backups" + note + "the user data directory)")
+    parser.add_argument("--contract-dir", type=Path, help="API contract" + note + "bundled)")
+    parser.add_argument("--static-dir", type=Path, help="Built web UI" + note + "bundled)")
+    adapter_mode = parser.add_mutually_exclusive_group()
     adapter_mode.add_argument("--fake-adapter", action="store_true", help="Enable simulated runs; never invokes provider CLIs")
     adapter_mode.add_argument("--real-adapters", action="store_true", help="Enable real Claude/Codex managed turns; model calls require Owner authorization")
+
+
+@contextmanager
+def clean_termination():
+    """Uvicorn re-raises its stop signal after shutdown. Unwind on it, so the
+    registry closes and instance.json is removed, instead of dying."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signals = [getattr(signal, name) for name in ("SIGTERM", "SIGBREAK") if hasattr(signal, name)]
+    previous = {signum: signal.signal(signum, stop) for signum in signals}
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def open_when_ready(host, port, instance_token, stopped):
+    while not stopped.wait(0.1):
+        if matches(host, port, instance_token):
+            webbrowser.open(base_url(host, port) + "/")
+            return
+
+
+def run_service(args, origins):
+    """Own the state directory until shutdown. No reload/workers: one registry
+    owner, so a second process on this directory is rejected by the OS lock."""
+    state_dir = args.state_dir.resolve()
+    with state_lock(state_dir):
+        refuse_migrated(state_dir)
+        clear_instance(state_dir)  # left behind by a crash
+        sock = bind_loopback_socket(args.host, args.port)
+        stopped = threading.Event()
+        try:
+            port = sock.getsockname()[1]
+            app = create_app(state_dir, args.contract_dir.resolve(), args.static_dir.resolve(), origins,
+                             fake_adapter=args.fake_adapter, real_adapters=args.real_adapters)
+            url = base_url(args.host, port)
+            app.state.runtime.api_url = url + "/api/v1"
+            app.state.instance_token = token()
+            try:
+                if getattr(args, "register", None):
+                    config = app.state.validator.validate(load_registration(args.register))
+                    record = app.state.store.register(config, first_run=True)
+                    app.state.store.db.commit()
+                    print(f"Registered {record['config']['project']['id']}: {record['scaffold_state']} (no apply)")
+                write_instance(state_dir, args.host, port, app.state.instance_token)
+                if args.command == "web":
+                    print(f"MAS web UI: {url}/ (Ctrl+C to stop)", flush=True)
+                    if not args.no_browser:
+                        threading.Thread(target=open_when_ready, daemon=True,
+                                         args=(args.host, port, app.state.instance_token, stopped)).start()
+                server_cfg = uvicorn.Config(app, host=args.host, port=port, workers=1,
+                                            access_log=False, proxy_headers=False)
+                with clean_termination():
+                    asyncio.run(uvicorn.Server(server_cfg).serve(sockets=[sock]))
+            finally:
+                stopped.set()
+                app.state.store.db.close()
+        finally:
+            clear_instance(state_dir)
+            sock.close()
+
+
+def attach(args):
+    """Reuse the running service, but only if it proves it holds this lock."""
+    state_dir = args.state_dir.resolve()
+    url = wait_for_running(state_dir)
+    if url is None:
+        raise ValueError(f"State directory {state_dir} is locked by another process, but no verified running MAS "
+                         "instance answered for it, so nothing was opened. Stop that process, or choose another "
+                         "--state-dir and --port.")
+    print(f"MAS is already running: {url} (options given now do not change it)", flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="mas", description="Single-process loopback MAS backend")
+    sub = parser.add_subparsers(dest="command", required=True)
+    serve = sub.add_parser("serve", help="Run the service")
+    add_service_arguments(serve)
+    serve.add_argument("--register", type=Path, help="Register fixture on first run, preserving any existing draft; relative project/folder paths are based on the JSON file")
+    web = sub.add_parser("web", help="Open the web UI, starting the service if it is not already running")
+    add_service_arguments(web)
+    web.add_argument("--no-browser", action="store_true", help="Print the URL without opening a browser")
+    importer = sub.add_parser("state-import", help="Move the state of a stopped MAS into a new state directory")
+    importer.add_argument("--from", dest="source", type=Path, required=True, metavar="SOURCE_DIR")
+    importer.add_argument("--to", dest="target", type=Path, metavar="TARGET_DIR",
+                          help="Default: the state directory that serve and web use")
     smoke = sub.add_parser("smoke-adapters", help="Four live CLI turns; requires explicit Owner approval")
     smoke.add_argument("--workspace", type=Path, required=True)
     smoke.add_argument("--claude-model", default="claude-opus-5-5")
@@ -75,7 +214,7 @@ def main():
     call.add_argument("--thread", required=True)
     call.add_argument("--log")
     call.add_argument("--note", default="")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "call":
             from .agent_cli import call as agent_call
@@ -94,62 +233,27 @@ def main():
                 receipts = asyncio.run(run_smoke(args.workspace.resolve(), models, args.turn_timeout))
                 print(f"Completed {len(receipts)} smoke turns; receipt: {args.workspace / 'smoke-receipt.json'}")
             return
+        paths = resolve_runtime_paths()
+        if args.command == "state-import":
+            result = import_state(args.source, args.target or paths.state_dir)
+            print(f"Migrated {result['migrated_from']} to {result['migrated_to']}")
+            return
+        for name, default in vars(paths).items():
+            if getattr(args, name) is None:
+                setattr(args, name, default)
         settings = json.loads(args.settings.read_text(encoding="utf-8")) if args.settings.is_file() else {}
         if not isinstance(settings, dict) or set(settings) - {"dev_allowed_origins"}:
             parser.error("Settings support only dev_allowed_origins.")
         origins = settings.get("dev_allowed_origins", [])
         if not isinstance(origins, list) or any(not isinstance(o, str) for o in origins):
             parser.error("dev_allowed_origins must be a list of origins.")
-        # No reload/workers: one registry/process owner. A second service process
-        # using this state directory is rejected by the held OS lock below.
-        with state_lock(args.state_dir.resolve()):
-            sock = bind_loopback_socket(args.host, args.port)
-            try:
-                actual_port = sock.getsockname()[1]
-                app = create_app(args.state_dir.resolve(), args.contract_dir.resolve(), args.static_dir.resolve(), origins,
-                                 fake_adapter=args.fake_adapter, real_adapters=args.real_adapters)
-                app.state.runtime.api_url = f"http://{'[' + args.host + ']' if ':' in args.host else args.host}:{actual_port}/api/v1"
-                try:
-                    if args.register:
-                        config = app.state.validator.validate(load_registration(args.register))
-                        record = app.state.store.register(config, first_run=True)
-                        app.state.store.db.commit()
-                        print(f"Registered {record['config']['project']['id']}: {record['scaffold_state']} (no apply)")
-                    server_cfg = uvicorn.Config(app, host=args.host, port=actual_port, workers=1,
-                                                access_log=False, proxy_headers=False)
-                    asyncio.run(uvicorn.Server(server_cfg).serve(sockets=[sock]))
-                finally:
-                    app.state.store.db.close()
-            finally:
-                sock.close()
+        try:
+            run_service(args, origins)
+        except StateLocked:
+            if args.command != "web":
+                raise
+            attach(args)
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
     except (OSError, ValueError, Problem) as error:
         parser.error(str(error))
-
-
-class state_lock:
-    def __init__(self, directory):
-        self.directory = directory
-
-    def __enter__(self):
-        import os
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self.stream = (self.directory / "service.lock").open("a+b")
-        self.stream.seek(0)
-        if not self.stream.read(1):
-            self.stream.write(b"0")
-            self.stream.flush()
-        self.stream.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(self.stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self.stream.close()
-            raise ValueError("Another MAS service owns this state directory.")
-        return self
-
-    def __exit__(self, *args):
-        self.stream.close()
