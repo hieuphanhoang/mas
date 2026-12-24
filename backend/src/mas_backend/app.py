@@ -23,6 +23,7 @@ from .scaffold import Scaffold
 from .store import Store
 from .runtime import Runtime
 from .runtime_routes import install_routes
+from .vcs import install_vcs_routes
 from .events import Events
 from .handoff import Handoff
 
@@ -329,6 +330,7 @@ def create_app(state_dir: Path, contract_dir: Path, static_dir: Path | None = No
         return dict(items=items, next_cursor=next_cursor, sources=sources)
 
     install_routes(app, runtime, events, body, mutation)
+    install_vcs_routes(app, store)
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def unsupported(path: str):

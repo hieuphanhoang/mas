@@ -5,6 +5,7 @@ from fastapi import Query, Request
 
 from .common import Problem
 from .generated import CallRequest, MessageRequest, ReplyRequest
+from .vcs import changed, verify_snapshot
 from .events import BoundedEventResponse
 from pydantic import ValidationError
 
@@ -145,9 +146,26 @@ def install_routes(app, runtime, events, body, mutation):
     @app.post("/api/v1/projects/{project_id}/logs/{log_id}/threads/{thread_id}/reply")
     async def reply(project_id: str, log_id: str, thread_id: str, request: Request):
         data = await body(request)
+        checked_revision = None
+        review_error = None
+        if isinstance(data, dict) and "review_snapshot" in data:
+            # Do all asynchronous I/O outside the mutation lock. Defer errors
+            # to the action so a completed idempotent retry still replays.
+            try:
+                validate(ReplyRequest, data)
+                record = store.project(project_id)
+                checked_revision = record["revision"]
+                await verify_snapshot(record["config"], data["review_snapshot"])
+            except Problem as error:
+                review_error = error
+
         def action():
+            if review_error:
+                raise review_error
             validate(ReplyRequest, data)
             record = store.project(project_id)
+            if checked_revision is not None and record["revision"] != checked_revision:
+                raise changed()
             document = runtime.logs.thread(record, log_id, thread_id)
             metadata = document["metadata"]
             if not thread_id.startswith("ASK-") or metadata["status"] not in ("open", "answered", "blocked"):

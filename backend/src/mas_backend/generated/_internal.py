@@ -527,6 +527,58 @@ class ThreadDocument(BaseModel):
     event_cursor: EventCursor
 
 
+class ReviewPath(RootModel[constr(min_length=1, max_length=4096)]):
+    root: constr(min_length=1, max_length=4096) = Field(
+        ...,
+        description='Canonical slash-separated relative file path without traversal, links or Git metadata.',
+    )
+
+
+class DiffTarget(StrEnum):
+    unstaged = 'unstaged'
+    staged = 'staged'
+    head = 'head'
+    commit = 'commit'
+
+
+class HeadSha(RootModel[constr(pattern=r'^([a-f0-9]{40}|[a-f0-9]{64})$') | None]):
+    root: constr(pattern=r'^([a-f0-9]{40}|[a-f0-9]{64})$') | None = Field(
+        ..., description='Full HEAD object ID, null before the first commit.'
+    )
+
+
+class Status(StrEnum):
+    added = 'added'
+    modified = 'modified'
+    deleted = 'deleted'
+    renamed = 'renamed'
+    conflicted = 'conflicted'
+    untracked = 'untracked'
+    type_changed = 'type_changed'
+
+
+class Item(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sha: str
+    author: str
+    timestamp: AwareDatetime
+    subject: str
+
+
+class VcsCommits(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    items: list[Item] = Field(..., max_length=50)
+
+
+class Rev(StrEnum):
+    worktree = 'worktree'
+    HEAD = 'HEAD'
+
+
 class SyncState(StrEnum):
     synced = 'synced'
     pending = 'pending'
@@ -845,6 +897,71 @@ class LogIndex(RootModel[LogIndex1 | LogIndex2]):
     root: LogIndex1 | LogIndex2
 
 
+class ReviewSnapshot(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    folder_id: Id
+    head_sha: HeadSha | None
+    files: list[ReviewPath] = Field(..., max_length=512)
+    digest: constr(pattern=r'^[a-f0-9]{64}$') | None
+
+
+class VcsFile(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: ReviewPath
+    old_path: ReviewPath | None
+    status: Status
+    staged: bool
+    unstaged: bool
+    is_binary: bool
+    is_lfs: bool
+    truncated: bool
+    owner_agent_ids: list[Id] = Field(
+        ..., description='Declared assignment for path, independent of authorship.'
+    )
+    patch: str | None = Field(
+        ..., description='Unified text for diffs, null on status or binary files.'
+    )
+
+
+class VcsStatus(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    folder_id: Id
+    head_sha: HeadSha | None
+    files: list[VcsFile]
+    truncated: bool
+
+
+class VcsDiff(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    folder_id: Id
+    head_sha: HeadSha | None
+    target: DiffTarget
+    files: list[VcsFile]
+    truncated: bool
+    review_snapshot: ReviewSnapshot
+
+
+class FileContent(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: ReviewPath
+    rev: Rev
+    content: str | None
+    is_binary: bool
+    is_lfs: bool
+    truncated: bool
+    owner_agent_ids: list[Id]
+
+
 class ReplyRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -852,6 +969,7 @@ class ReplyRequest(BaseModel):
     body: constr(min_length=1, max_length=65536)
     expected_revision: Revision
     wake_agent_id: Id | None = None
+    review_snapshot: ReviewSnapshot | None = None
 
 
 class ReplyReceipt(BaseModel):

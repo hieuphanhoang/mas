@@ -64,12 +64,36 @@ export function parseBlocks(src: string): Block[] {
 
 const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|_[^_]+_)/g;
 
-export function renderInline(text: string): ReactNode[] {
+export interface CodePathLinks {
+  onCodePathClick?: (path: string) => void;
+  /** Paths that open as written: the files in the current vcs/status list. */
+  clickablePaths?: ReadonlySet<string>;
+  /** Registered folder IDs; they make an explicit `folder_id:path` clickable. */
+  folderIds?: ReadonlySet<string>;
+}
+
+/** Splits an explicit `folder_id:path` reference. Null when the folder is not registered or the rest is
+ *  not a plain relative file path; the service checks the path again on read. */
+export function splitFolderPath(text: string, folderIds: ReadonlySet<string> | undefined): { folderId: string; path: string } | null {
+  const at = text.indexOf(":");
+  if (at < 1 || !folderIds?.has(text.slice(0, at))) return null;
+  const path = text.slice(at + 1);
+  if (/[\\:\0]/.test(path) || path !== path.trim() || path.split("/").some((s) => s === "" || s === "." || s === "..")) return null;
+  return { folderId: text.slice(0, at), path };
+}
+
+export function renderInline(text: string, links: CodePathLinks = {}): ReactNode[] {
   const parts = text.split(INLINE);
   return parts.map((part, idx) => {
     if (!part) return null;
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    if (part.startsWith("`") && part.endsWith("`")) return <code key={idx}>{part.slice(1, -1)}</code>;
+    if (part.startsWith("`") && part.endsWith("`")) {
+      const code = part.slice(1, -1);
+      const open = links.onCodePathClick;
+      if (open && (links.clickablePaths?.has(code) || splitFolderPath(code, links.folderIds)))
+        return <button key={idx} type="button" className="codechip" title="Open in the review pane" onClick={() => open(code)}><code>{code}</code></button>;
+      return <code key={idx}>{code}</code>;
+    }
     if (part.startsWith("_") && part.endsWith("_") && part.length > 2) return <em key={idx}>{part.slice(1, -1)}</em>;
     const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
     if (link) {
@@ -81,7 +105,7 @@ export function renderInline(text: string): ReactNode[] {
   });
 }
 
-export function Markdown({ source }: { source: string }) {
+export function Markdown({ source, ...links }: { source: string } & CodePathLinks) {
   const blocks = parseBlocks(source);
   return (
     <div className="md">
@@ -89,20 +113,20 @@ export function Markdown({ source }: { source: string }) {
         switch (b.kind) {
           case "h": {
             const Tag = `h${Math.min(6, b.level + 1)}` as keyof JSX.IntrinsicElements;
-            return <Tag key={i} className={`md__h md__h${b.level}`}>{renderInline(b.text)}</Tag>;
+            return <Tag key={i} className={`md__h md__h${b.level}`}>{renderInline(b.text, links)}</Tag>;
           }
-          case "p": return <p key={i}>{renderInline(b.text)}</p>;
+          case "p": return <p key={i}>{renderInline(b.text, links)}</p>;
           case "code": return <pre key={i} className="md__code" data-lang={b.lang}><code>{b.text}</code></pre>;
           case "hr": return <hr key={i} />;
           case "list": return b.ordered
-            ? <ol key={i}>{b.items.map((t, j) => <li key={j}>{renderInline(t)}</li>)}</ol>
-            : <ul key={i}>{b.items.map((t, j) => <li key={j}>{renderInline(t)}</li>)}</ul>;
+            ? <ol key={i}>{b.items.map((t, j) => <li key={j}>{renderInline(t, links)}</li>)}</ol>
+            : <ul key={i}>{b.items.map((t, j) => <li key={j}>{renderInline(t, links)}</li>)}</ul>;
           case "table": {
             const [head, ...body] = b.rows;
             return (
               <table key={i} className="md__table">
-                {head && <thead><tr>{head.map((c, j) => <th key={j}>{renderInline(c)}</th>)}</tr></thead>}
-                <tbody>{body.map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{renderInline(c)}</td>)}</tr>)}</tbody>
+                {head && <thead><tr>{head.map((c, j) => <th key={j}>{renderInline(c, links)}</th>)}</tr></thead>}
+                <tbody>{body.map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{renderInline(c, links)}</td>)}</tr>)}</tbody>
               </table>
             );
           }

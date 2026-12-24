@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import type { VcsDiff, VcsFile, VcsStatus } from "../api/types";
 
 export type Handler = (url: URL, init?: RequestInit) => unknown;
 
@@ -22,7 +23,7 @@ export function mockFetch(routes: Record<string, Handler>) {
     calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: new Headers(init?.headers) });
     const h = routes[`${method} ${url.pathname}`];
     if (!h) return new Response(JSON.stringify({ code: "not_found", message: url.pathname, details: [], request_id: "x", retryable: false }), { status: 404 });
-    const out = h(url, init);
+    const out = await h(url, init);
     if (out instanceof Response) return out;
     return new Response(JSON.stringify(out), { status: method === "POST" ? 202 : 200, headers: { "Content-Type": "application/json" } });
   });
@@ -50,6 +51,34 @@ export function Wrap({ path, route, children }: { path: string; route: string; c
     </QueryClientProvider>
   );
 }
+
+/** An applied project with two folders: root (the project root) and web. */
+export const projectRecord = (over: Record<string, unknown> = {}) => ({
+  config: {
+    schema_version: 1, project: { id: "p", name: "P", root: "D:/p", timezone: "UTC", archived: false },
+    folders: [{ id: "root", path: "D:/p" }, { id: "web", path: "D:/web" }],
+    logs: [{ id: "main", folder_id: "root", relative_path: ".handoff", members: [] }],
+    levels: [], agents: [], rituals: [],
+  },
+  revision: "r1", applied_revision: "r1", scaffold_state: "applied", event_cursor: "0", ...over,
+});
+
+export const HEAD_SHA = "abcdef0123456789abcdef0123456789abcdef01";
+
+/** A changed file as vcs/diff returns it; vcs/status sends the same shape with a null patch. */
+export const vcsFile = (path: string, over: Partial<VcsFile> = {}): VcsFile => ({
+  path, old_path: null, status: "modified", staged: false, unstaged: true, is_binary: false, is_lfs: false, truncated: false,
+  owner_agent_ids: [], patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,2 +1,2 @@\n same\n-old ${path}\n+new ${path}\n`, ...over,
+});
+
+export const vcsStatus = (files: VcsFile[], folder = "root"): VcsStatus => ({
+  folder_id: folder, head_sha: HEAD_SHA, files: files.map((f) => ({ ...f, patch: null })), truncated: files.some((f) => f.truncated),
+});
+
+export const vcsDiff = (files: VcsFile[], digest: string | null, over: Partial<VcsDiff> = {}): VcsDiff => ({
+  folder_id: "root", head_sha: HEAD_SHA, target: "head", files, truncated: files.some((f) => f.truncated),
+  review_snapshot: { folder_id: "root", head_sha: HEAD_SHA, files: files.map((f) => f.path), digest }, ...over,
+});
 
 export const session = () => ({ csrf_token: "csrf-test", expires_at: "2026-10-30T00:00:00Z" });
 

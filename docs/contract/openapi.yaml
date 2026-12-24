@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MAS slice-1 API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     One local machine, loopback
     only, no login screen. GET /session bootstraps an HttpOnly SameSite=Strict
@@ -212,6 +212,97 @@ paths:
             schema: {$ref: 'project.schema.json'}
       responses:
         '200': {$ref: '#/components/responses/Project'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/folders/{folder_id}/vcs/status:
+    get:
+      operationId: getVcsStatus
+      security: [{LocalSession: []}]
+      summary: List changed files relative to the registered folder
+      parameters:
+        - {$ref: '#/components/parameters/ProjectId'}
+        - {$ref: '#/components/parameters/FolderId'}
+      responses:
+        '200':
+          description: Up to 256 index and worktree changes, excluding handoff logs. Check truncated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VcsStatus'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/folders/{folder_id}/vcs/diff:
+    get:
+      operationId: getVcsDiff
+      security: [{LocalSession: []}]
+      description: |
+        Compare worktree against index (unstaged), index against HEAD (staged),
+        worktree against HEAD (head), or one commit against its first parent
+        (empty tree for a root commit). Only unstaged and head include synthetic
+        untracked patches. Excludes handoff logs. Optional path selects one
+        folder-relative file, including either side of a rename. Patches are
+        inert text capped at 256 KiB each and the JSON response at 1 MiB.
+        At most 256 changes are returned. Use path to narrow an incomplete review.
+      parameters:
+        - {$ref: '#/components/parameters/ProjectId'}
+        - {$ref: '#/components/parameters/FolderId'}
+        - name: target
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/DiffTarget'}
+        - name: commit
+          in: query
+          description: Required only for target=commit.
+          schema: {type: string, pattern: '^[0-9a-fA-F]{7,64}$'}
+        - name: path
+          in: query
+          schema: {$ref: '#/components/schemas/ReviewPath'}
+        - name: context
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 15, default: 3}
+      responses:
+        '200':
+          description: Bounded patches and a snapshot of the reviewed paths.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VcsDiff'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/folders/{folder_id}/vcs/commits:
+    get:
+      operationId: getVcsCommits
+      security: [{LocalSession: []}]
+      summary: List recent commits affecting this folder
+      parameters:
+        - {$ref: '#/components/parameters/ProjectId'}
+        - {$ref: '#/components/parameters/FolderId'}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Newest first, empty before the first commit.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VcsCommits'}
+        default: {$ref: '#/components/responses/Error'}
+  /projects/{project_id}/folders/{folder_id}/files/content:
+    get:
+      operationId: getFileContent
+      security: [{LocalSession: []}]
+      summary: Read up to 512 KiB of a regular file as inert UTF-8 text
+      parameters:
+        - {$ref: '#/components/parameters/ProjectId'}
+        - {$ref: '#/components/parameters/FolderId'}
+        - name: path
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/ReviewPath'}
+        - name: rev
+          in: query
+          schema: {type: string, enum: [worktree, HEAD], default: worktree}
+      responses:
+        '200':
+          description: Binary files have null content. LFS pointers are never expanded.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileContent'}
         default: {$ref: '#/components/responses/Error'}
   /projects/{project_id}/preview:
     parameters: [{$ref: '#/components/parameters/ProjectId'}]
@@ -592,6 +683,9 @@ paths:
         queues retain the notification without resuming. Manual targets remain
         awaiting_manual; process failure, cancellation and uncertainty retain
         their actual outcomes. Only this route creates notification deliveries.
+        Echo review_snapshot from a complete diff to bind the reply to that
+        folder, HEAD and reviewed files. Drift returns 409 snapshot_changed
+        before append or wake. Invalid, empty or truncated snapshots return 422.
       requestBody:
         required: true
         content:
@@ -603,6 +697,12 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReplyReceipt'}
+        '409':
+          description: snapshot_changed requires a fresh diff. Thread revision and idempotency conflicts also return 409.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /inbox:
     get:
@@ -710,6 +810,11 @@ components:
   parameters:
     ProjectId:
       name: project_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    FolderId:
+      name: folder_id
       in: path
       required: true
       schema: {$ref: '#/components/schemas/Id'}
@@ -1042,6 +1147,100 @@ components:
         markdown: {type: string, maxLength: 2097152, description: 'Oversized thread -> explicit 413, never silently truncate the record.'}
         freshness: {$ref: '#/components/schemas/Freshness'}
         event_cursor: {$ref: '#/components/schemas/EventCursor'}
+    ReviewPath:
+      type: string
+      minLength: 1
+      maxLength: 4096
+      description: Canonical slash-separated relative file path without traversal, links or Git metadata.
+    DiffTarget:
+      type: string
+      enum: [unstaged, staged, head, commit]
+    HeadSha:
+      type: [string, 'null']
+      description: Full HEAD object ID, null before the first commit.
+      pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$'
+    ReviewSnapshot:
+      type: object
+      additionalProperties: false
+      required: [folder_id, head_sha, files, digest]
+      description: |
+        Binds current HEAD, index entries and worktree bytes/modes for the
+        listed paths, including both sides of a rename. Excludes .handoff
+        and registered log directories. A commit diff shows history but the
+        snapshot still guards current state. Null digest for an empty or
+        incomplete review prevents approval. Echo unchanged on reply.
+      properties:
+        folder_id: {$ref: '#/components/schemas/Id'}
+        head_sha: {$ref: '#/components/schemas/HeadSha'}
+        files: {type: array, uniqueItems: true, maxItems: 512, items: {$ref: '#/components/schemas/ReviewPath'}}
+        digest: {type: [string, 'null'], pattern: '^[a-f0-9]{64}$'}
+    VcsFile:
+      type: object
+      additionalProperties: false
+      required: [path, old_path, status, staged, unstaged, is_binary, is_lfs, truncated, owner_agent_ids, patch]
+      properties:
+        path: {$ref: '#/components/schemas/ReviewPath'}
+        old_path: {anyOf: [{$ref: '#/components/schemas/ReviewPath'}, {type: 'null'}]}
+        status: {type: string, enum: [added, modified, deleted, renamed, conflicted, untracked, type_changed]}
+        staged: {type: boolean}
+        unstaged: {type: boolean}
+        is_binary: {type: boolean}
+        is_lfs: {type: boolean}
+        truncated: {type: boolean}
+        owner_agent_ids:
+          type: array
+          items: {$ref: '#/components/schemas/Id'}
+          description: Declared assignment for path, independent of authorship.
+        patch: {type: [string, 'null'], description: 'Unified text for diffs, null on status or binary files.'}
+    VcsStatus:
+      type: object
+      additionalProperties: false
+      required: [folder_id, head_sha, files, truncated]
+      properties:
+        folder_id: {$ref: '#/components/schemas/Id'}
+        head_sha: {$ref: '#/components/schemas/HeadSha'}
+        files: {type: array, items: {$ref: '#/components/schemas/VcsFile'}}
+        truncated: {type: boolean}
+    VcsDiff:
+      type: object
+      additionalProperties: false
+      required: [folder_id, head_sha, target, files, truncated, review_snapshot]
+      properties:
+        folder_id: {$ref: '#/components/schemas/Id'}
+        head_sha: {$ref: '#/components/schemas/HeadSha'}
+        target: {$ref: '#/components/schemas/DiffTarget'}
+        files: {type: array, items: {$ref: '#/components/schemas/VcsFile'}}
+        truncated: {type: boolean}
+        review_snapshot: {$ref: '#/components/schemas/ReviewSnapshot'}
+    VcsCommits:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [sha, author, timestamp, subject]
+            properties:
+              sha: {type: string}
+              author: {type: string}
+              timestamp: {type: string, format: date-time}
+              subject: {type: string}
+    FileContent:
+      type: object
+      additionalProperties: false
+      required: [path, rev, content, is_binary, is_lfs, truncated, owner_agent_ids]
+      properties:
+        path: {$ref: '#/components/schemas/ReviewPath'}
+        rev: {type: string, enum: [worktree, HEAD]}
+        content: {type: [string, 'null']}
+        is_binary: {type: boolean}
+        is_lfs: {type: boolean}
+        truncated: {type: boolean}
+        owner_agent_ids: {type: array, items: {$ref: '#/components/schemas/Id'}}
     ReplyRequest:
       type: object
       additionalProperties: false
@@ -1050,6 +1249,7 @@ components:
         body: {type: string, minLength: 1, maxLength: 65536}
         expected_revision: {$ref: '#/components/schemas/Revision'}
         wake_agent_id: {$ref: '#/components/schemas/Id'}
+        review_snapshot: {$ref: '#/components/schemas/ReviewSnapshot'}
     ReplyReceipt:
       type: object
       additionalProperties: false

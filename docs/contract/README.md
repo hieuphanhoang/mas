@@ -1,5 +1,21 @@
 # MAS contract v1 - slice 1
 
+Revision 0.5.0 (AGENT-012) adds four Owner-only reads under
+`/projects/{project_id}/folders/{folder_id}`. Use `vcs/status` for the changed
+paths, `vcs/commits` for history and `files/content` for worktree or HEAD text.
+`vcs/diff?target=head` compares the worktree with HEAD, including untracked
+files. The other targets are `unstaged`, `staged` and `commit` (supply a commit
+ID). Treat text as inert. Use `owner_agent_ids` only for declared assignments.
+
+For a version-bound Owner reply, echo the complete `review_snapshot` from
+the diff alongside `expected_revision`. Only the listed paths count, including
+both sides of renames. Log activity and unrelated edits do not invalidate
+the snapshot. HEAD changes or edits to reviewed index entries or working
+files return 409 `snapshot_changed`. Refresh the diff and use a new idempotency
+key after review. Empty or truncated reviews have no usable digest (422).
+The check runs just before mutation and cannot lock out external writers.
+Replies without a snapshot retain their existing behavior.
+
 Revision 0.4.0 (AGENT-011) accepts local Windows and POSIX roots and adds
 Owner-only folder inspection for Quick Task. Preview now seeds missing log
 files and projects a managed roster for each log. Existing seeds stay intact

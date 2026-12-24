@@ -38,6 +38,17 @@ export type ReplyReceipt = S["ReplyReceipt"];
 export type RunOutput = S["RunOutput"];
 export type ResumeWindowReceipt = S["ResumeWindowReceipt"];
 
+// Git and file review (contract 0.5.0)
+export type DiffTarget = S["DiffTarget"];
+export type ReviewSnapshot = S["ReviewSnapshot"];
+export type VcsFile = S["VcsFile"];
+export type VcsStatus = S["VcsStatus"];
+export type VcsDiff = S["VcsDiff"];
+export type VcsCommits = S["VcsCommits"];
+export type VcsCommit = VcsCommits["items"][number];
+export type FileContent = S["FileContent"];
+export type FileRev = FileContent["rev"];
+
 export type IndexSection = NonNullable<operations["getLogIndex"]["parameters"]["query"]>["section"];
 
 export type Capabilities = operations["getCapabilities"]["responses"][200]["content"]["application/json"];

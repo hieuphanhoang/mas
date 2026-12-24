@@ -7,6 +7,9 @@ import type {
   CallRequest,
   Capabilities,
   Delivery,
+  DiffTarget,
+  FileContent,
+  FileRev,
   FolderInspection,
   IndexSection,
   Inbox,
@@ -24,6 +27,9 @@ import type {
   RunOutput,
   ThreadDocument,
   ThreadRef,
+  VcsCommits,
+  VcsDiff,
+  VcsStatus,
 } from "./types";
 import { WINDOW_MS, collectRecent } from "../lib/activity";
 
@@ -42,6 +48,8 @@ export const keys = {
   thread: (r: ThreadRef) => ["thread", r.project_id, r.log_id, r.thread_id] as const,
   inbox: ["inbox"] as const,
   output: (id: string, run: string, offset: string) => ["output", id, run, offset] as const,
+  /** Prefix of every Git and file read of one folder: invalidate it to refresh a review. */
+  vcs: (id: string, folder: string) => ["vcs", id, folder] as const,
 };
 
 export const useCapabilities = () =>
@@ -108,6 +116,51 @@ export const useRunOutput = (id: string, run: string | undefined, offset: string
     queryFn: async () => (await get<RunOutput>(`${p(id)}/runs/${enc(run!)}/output?offset=${offset}&limit=100`)).data,
     // Output chunks are not in the SSE stream (contract): poll until eof, also when caught up.
     refetchInterval: (query) => (query.state.data?.eof ? false : 1500),
+  });
+
+// ---- Git and file review (Owner only) ---------------------------------------------------
+
+/** A review must not change under the reader, and must not start from an old copy: nothing refetches
+ *  by itself, and leaving a view drops it. Invalidate keys.vcs(...) to refresh. */
+const REVIEW = { staleTime: Infinity, gcTime: 0, refetchOnReconnect: false, retry: false } as const;
+
+const vcsPath = (id: string, folder: string, rest: string, query: Record<string, string | number | undefined> = {}) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) if (v !== undefined) q.set(k, String(v));
+  const s = q.toString();
+  return `${p(id)}/folders/${enc(folder)}/${rest}${s && `?${s}`}`;
+};
+
+export const useVcsStatus = (id: string | undefined, folder: string | undefined) =>
+  useQuery({
+    ...REVIEW,
+    queryKey: [...keys.vcs(id ?? "", folder ?? ""), "status"],
+    enabled: !!id && !!folder,
+    queryFn: async () => (await get<VcsStatus>(vcsPath(id!, folder!, "vcs/status"))).data,
+  });
+
+export const useVcsDiff = (id: string | undefined, folder: string | undefined, target: DiffTarget, o: { commit?: string; path?: string; context?: number } = {}) =>
+  useQuery({
+    ...REVIEW,
+    queryKey: [...keys.vcs(id ?? "", folder ?? ""), "diff", target, o.commit ?? "", o.path ?? "", o.context ?? 3],
+    enabled: !!id && !!folder && (target !== "commit" || !!o.commit),
+    queryFn: async () => (await get<VcsDiff>(vcsPath(id!, folder!, "vcs/diff", { target, commit: o.commit, path: o.path, context: o.context }))).data,
+  });
+
+export const useVcsCommits = (id: string | undefined, folder: string | undefined, limit = 20) =>
+  useQuery({
+    ...REVIEW,
+    queryKey: [...keys.vcs(id ?? "", folder ?? ""), "commits", limit],
+    enabled: !!id && !!folder,
+    queryFn: async () => (await get<VcsCommits>(vcsPath(id!, folder!, "vcs/commits", { limit }))).data,
+  });
+
+export const useFileContent = (id: string | undefined, folder: string | undefined, path: string | undefined, rev: FileRev = "worktree") =>
+  useQuery({
+    ...REVIEW,
+    queryKey: [...keys.vcs(id ?? "", folder ?? ""), "file", path ?? "", rev],
+    enabled: !!id && !!folder && !!path,
+    queryFn: async () => (await get<FileContent>(vcsPath(id!, folder!, "files/content", { path, rev }))).data,
   });
 
 // ---- mutations -------------------------------------------------------------------------

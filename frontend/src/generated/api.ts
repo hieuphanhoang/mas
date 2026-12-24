@@ -140,6 +140,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/folders/{folder_id}/vcs/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List changed files relative to the registered folder */
+        get: operations["getVcsStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/folders/{folder_id}/vcs/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Compare worktree against index (unstaged), index against HEAD (staged),
+         *     worktree against HEAD (head), or one commit against its first parent
+         *     (empty tree for a root commit). Only unstaged and head include synthetic
+         *     untracked patches. Excludes handoff logs. Optional path selects one
+         *     folder-relative file, including either side of a rename. Patches are
+         *     inert text capped at 256 KiB each and the JSON response at 1 MiB.
+         *     At most 256 changes are returned. Use path to narrow an incomplete review.
+         */
+        get: operations["getVcsDiff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/folders/{folder_id}/vcs/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent commits affecting this folder */
+        get: operations["getVcsCommits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/folders/{folder_id}/files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read up to 512 KiB of a regular file as inert UTF-8 text */
+        get: operations["getFileContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/preview": {
         parameters: {
             query?: never;
@@ -564,6 +640,9 @@ export interface paths {
          *     queues retain the notification without resuming. Manual targets remain
          *     awaiting_manual; process failure, cancellation and uncertainty retain
          *     their actual outcomes. Only this route creates notification deliveries.
+         *     Echo review_snapshot from a complete diff to bind the reply to that
+         *     folder, HEAD and reviewed files. Drift returns 409 snapshot_changed
+         *     before append or wake. Invalid, empty or truncated snapshots return 422.
          */
         post: operations["replyAsOwner"];
         delete?: never;
@@ -918,10 +997,78 @@ export interface components {
             freshness: components["schemas"]["Freshness"];
             event_cursor: components["schemas"]["Cursor"];
         };
+        /** @description Canonical slash-separated relative file path without traversal, links or Git metadata. */
+        ReviewPath: string;
+        /** @enum {string} */
+        DiffTarget: "unstaged" | "staged" | "head" | "commit";
+        /** @description Full HEAD object ID, null before the first commit. */
+        HeadSha: string | null;
+        /**
+         * @description Binds current HEAD, index entries and worktree bytes/modes for the
+         *     listed paths, including both sides of a rename. Excludes .handoff
+         *     and registered log directories. A commit diff shows history but the
+         *     snapshot still guards current state. Null digest for an empty or
+         *     incomplete review prevents approval. Echo unchanged on reply.
+         */
+        ReviewSnapshot: {
+            folder_id: components["schemas"]["Id"];
+            head_sha: components["schemas"]["HeadSha"];
+            files: components["schemas"]["ReviewPath"][];
+            digest: string | null;
+        };
+        VcsFile: {
+            path: components["schemas"]["ReviewPath"];
+            old_path: components["schemas"]["ReviewPath"] | null;
+            /** @enum {string} */
+            status: "added" | "modified" | "deleted" | "renamed" | "conflicted" | "untracked" | "type_changed";
+            staged: boolean;
+            unstaged: boolean;
+            is_binary: boolean;
+            is_lfs: boolean;
+            truncated: boolean;
+            /** @description Declared assignment for path, independent of authorship. */
+            owner_agent_ids: components["schemas"]["Id"][];
+            /** @description Unified text for diffs, null on status or binary files. */
+            patch: string | null;
+        };
+        VcsStatus: {
+            folder_id: components["schemas"]["Id"];
+            head_sha: components["schemas"]["HeadSha"];
+            files: components["schemas"]["VcsFile"][];
+            truncated: boolean;
+        };
+        VcsDiff: {
+            folder_id: components["schemas"]["Id"];
+            head_sha: components["schemas"]["HeadSha"];
+            target: components["schemas"]["DiffTarget"];
+            files: components["schemas"]["VcsFile"][];
+            truncated: boolean;
+            review_snapshot: components["schemas"]["ReviewSnapshot"];
+        };
+        VcsCommits: {
+            items: {
+                sha: string;
+                author: string;
+                /** Format: date-time */
+                timestamp: string;
+                subject: string;
+            }[];
+        };
+        FileContent: {
+            path: components["schemas"]["ReviewPath"];
+            /** @enum {string} */
+            rev: "worktree" | "HEAD";
+            content: string | null;
+            is_binary: boolean;
+            is_lfs: boolean;
+            truncated: boolean;
+            owner_agent_ids: components["schemas"]["Id"][];
+        };
         ReplyRequest: {
             body: string;
             expected_revision: components["schemas"]["Revision"];
             wake_agent_id?: components["schemas"]["Id"];
+            review_snapshot?: components["schemas"]["ReviewSnapshot"];
         };
         ReplyReceipt: {
             /** @description Service receipt ID, not a rewritten markdown comment identifier. */
@@ -1563,6 +1710,7 @@ export interface components {
     };
     parameters: {
         ProjectId: components["schemas"]["Id"];
+        FolderId: components["schemas"]["Id"];
         AgentId: components["schemas"]["Id"];
         CallId: components["schemas"]["Id"];
         LogId: components["schemas"]["Id"];
@@ -1776,6 +1924,113 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["Project"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getVcsStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                folder_id: components["parameters"]["FolderId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Up to 256 index and worktree changes, excluding handoff logs. Check truncated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VcsStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getVcsDiff: {
+        parameters: {
+            query: {
+                target: components["schemas"]["DiffTarget"];
+                /** @description Required only for target=commit. */
+                commit?: string;
+                path?: components["schemas"]["ReviewPath"];
+                context?: number;
+            };
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                folder_id: components["parameters"]["FolderId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded patches and a snapshot of the reviewed paths. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VcsDiff"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getVcsCommits: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                folder_id: components["parameters"]["FolderId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newest first, empty before the first commit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VcsCommits"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getFileContent: {
+        parameters: {
+            query: {
+                path: components["schemas"]["ReviewPath"];
+                rev?: "worktree" | "HEAD";
+            };
+            header?: never;
+            path: {
+                project_id: components["parameters"]["ProjectId"];
+                folder_id: components["parameters"]["FolderId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Binary files have null content. LFS pointers are never expanded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileContent"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -2164,6 +2419,16 @@ export interface operations {
                     "application/json": components["schemas"]["ReplyReceipt"];
                 };
             };
+            /** @description snapshot_changed requires a fresh diff. Thread revision and idempotency conflicts also return 409. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            422: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };
